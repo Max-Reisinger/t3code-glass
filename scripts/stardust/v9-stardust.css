@@ -147,22 +147,25 @@ html.dark,
   background: linear-gradient(90deg, rgba(255, 255, 255, 0.78) 0%, #ffffff 100%);
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.38);
 }
-[data-mono-slider-wrap][data-dragging="true"] [data-mono-fill],
-[data-mono-slider-wrap][data-dragging="true"] [data-lg-thumb] {
-  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+[data-mono-slider-wrap][data-dragging="true"] [data-mono-fill] {
+  transition: none;
 }
-/* Real refractive Liquid Glass draggable thumb lens (rdev/liquid-glass-react) */
+/* Real refractive Liquid Glass draggable thumb lens + Optical Lens Swell (rdev/liquid-glass-react) */
 [data-lg-thumb] {
   position: absolute;
   top: 50%;
   width: 44px;
   height: 26px;
   border-radius: 999px;
-  transform: translate(-50%, -50%);
-  transition: left 170ms cubic-bezier(0.22, 1, 0.36, 1), transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translate(-50%, -50%) scale(1);
+  transition:
+    left 240ms cubic-bezier(0.34, 1.38, 0.64, 1),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms ease;
   overflow: hidden;
   pointer-events: none;
   z-index: 4;
+  will-change: left, transform;
   box-shadow:
     0 5px 15px rgba(15, 23, 42, 0.24),
     inset 0 1.5px 1.5px rgba(255, 255, 255, 0.98),
@@ -177,7 +180,24 @@ html.dark,
     0 0 0 1px rgba(255, 255, 255, 0.50);
 }
 [data-mono-slider-wrap][data-dragging="true"] [data-lg-thumb] {
-  transform: translate(-50%, -50%) scaleX(1.16) scaleY(0.92);
+  transform: translate(-50%, -50%) scale(1.14, 1.10);
+  transition:
+    left 0ms linear,
+    transform 165ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    box-shadow 165ms ease;
+  box-shadow:
+    0 11px 26px rgba(15, 23, 42, 0.30),
+    0 3px 8px rgba(15, 23, 42, 0.14),
+    inset 0 2px 2px #ffffff,
+    inset 0 -1.5px 3px rgba(15, 23, 42, 0.18),
+    0 0 0 1.25px rgba(255, 255, 255, 0.98);
+}
+.dark [data-mono-slider-wrap][data-dragging="true"] [data-lg-thumb] {
+  box-shadow:
+    0 12px 30px rgba(0, 0, 0, 0.70),
+    inset 0 2px 2px rgba(255, 255, 255, 0.98),
+    inset 0 -1.5px 3px rgba(0, 0, 0, 0.45),
+    0 0 0 1.25px rgba(255, 255, 255, 0.72);
 }
 [data-lg-thumb-warp] {
   position: absolute;
@@ -1144,14 +1164,31 @@ button.t3-tel-btn-danger:hover {
 .t3-tel-led-cell {
   flex: 1 1 0%;
   height: 100%;
-  border-radius: 2px;
-  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--foreground) 9%, transparent);
   transition: background-color 180ms ease, opacity 180ms ease;
 }
-.t3-tel-led-ok { background: #10b981; }
-.t3-tel-led-warn { background: #f59e0b; }
-.t3-tel-led-danger { background: #ef4444; }
-.t3-tel-led-neutral { background: color-mix(in oklab, var(--foreground) 78%, transparent); }
+.t3-tel-led-ok {
+  background: #10b981;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+.t3-tel-led-warn {
+  background: #f59e0b;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+.t3-tel-led-danger {
+  background: #ef4444;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
+.t3-tel-led-neutral {
+  background: color-mix(in oklab, #475569 56%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.38);
+}
+.dark .t3-tel-led-neutral,
+[data-theme="dark"] .t3-tel-led-neutral {
+  background: color-mix(in oklab, #cbd5e1 62%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
+}
 .t3-tel-led-half { opacity: 0.45; }
 .t3-tel-pace-track {
   position: relative;
@@ -1250,6 +1287,7 @@ button.t3-tel-btn-danger:hover {
    Zero impact on left sidebar, header, timeline, composer, or other native surfaces.
    ========================================================================================== */
 [data-thread-details-card] {
+  --t3-details-inner-highlight: inset 0 1.5px 0 #fff, inset 0 -1px 0 rgba(255, 255, 255, 0.58);
   position: relative !important;
   isolation: auto !important;
   contain: none !important;
@@ -1260,17 +1298,19 @@ button.t3-tel-btn-danger:hover {
   -webkit-backdrop-filter: none !important;
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.50) 0%,
-    rgba(247, 249, 252, 0.60) 100%
+    rgba(255, 255, 255, 0.68) 0%,
+    rgba(249, 250, 253, 0.78) 100%
   ) !important;
   box-shadow:
-    0 0 0 0.5px rgba(15, 23, 42, 0.08),
-    0 18px 42px rgba(15, 23, 42, 0.14),
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.55) !important;
+    0 24px 52px -10px rgba(15, 23, 42, 0.17),
+    0 10px 22px -6px rgba(15, 23, 42, 0.10),
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 0 0 0.75px rgba(15, 23, 42, 0.07),
+    var(--t3-details-inner-highlight) !important;
 }
 .dark [data-thread-details-card],
 [data-theme="dark"] [data-thread-details-card] {
+  --t3-details-inner-highlight: inset 0 1.5px 0 rgba(255, 255, 255, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
   background: linear-gradient(
     180deg,
     rgba(24, 26, 32, 0.48) 0%,
@@ -1279,8 +1319,58 @@ button.t3-tel-btn-danger:hover {
   box-shadow:
     0 0 0 0.5px rgba(255, 255, 255, 0.08),
     0 22px 48px rgba(0, 0, 0, 0.58),
-    inset 0 1.5px 0 rgba(255, 255, 255, 0.24),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.08) !important;
+    var(--t3-details-inner-highlight) !important;
+}
+
+[data-slot="popover-popup"]:has([data-thread-details-panel="popover"]) {
+  overflow: visible !important;
+  will-change: auto !important;
+}
+[data-slot="popover-popup"]:has([data-thread-details-panel="popover"]) > [data-slot="popover-viewport"] {
+  overflow: visible !important;
+}
+[data-thread-details-panel="popover"] [data-thread-details-card] {
+  max-height: calc(100vh - 180px) !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(248, 250, 253, 0.70) 100%
+  ) !important;
+  box-shadow:
+    0 16px 38px -10px rgba(15, 23, 42, 0.13),
+    0 4px 12px -2px rgba(15, 23, 42, 0.06),
+    0 0 0 0.75px rgba(15, 23, 42, 0.07),
+    var(--t3-details-inner-highlight) !important;
+}
+.dark [data-thread-details-panel="popover"] [data-thread-details-card],
+[data-theme="dark"] [data-thread-details-panel="popover"] [data-thread-details-card] {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 26, 32, 0.48) 0%,
+    rgba(14, 15, 20, 0.62) 100%
+  ) !important;
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.58),
+    0 0 0 0.5px rgba(255, 255, 255, 0.10),
+    var(--t3-details-inner-highlight) !important;
+}
+[data-thread-details-panel="popover"] [data-thread-details-card]::before {
+  backdrop-filter: blur(3px) saturate(195%) !important;
+  -webkit-backdrop-filter: blur(3px) saturate(195%) !important;
+}
+.dark [data-thread-details-panel="popover"] [data-thread-details-card]::before,
+[data-theme="dark"] [data-thread-details-panel="popover"] [data-thread-details-card]::before {
+  backdrop-filter: blur(3.5px) saturate(200%) !important;
+  -webkit-backdrop-filter: blur(3.5px) saturate(200%) !important;
+}
+[data-thread-details-panel="popover"] [data-thread-details-card] > * > [data-slot="scroll-area-viewport"] {
+  scrollbar-width: none;
+}
+[data-thread-details-panel="popover"] [data-thread-details-card] > * > [data-slot="scroll-area-viewport"]:focus-visible {
+  box-shadow: none;
+}
+[data-thread-details-panel="popover"] [data-thread-details-card] > * > :is([data-slot="scroll-area-scrollbar"], [data-slot="scroll-area-corner"]) {
+  display: none;
 }
 
 /* Physical RGB Prism Edge Refraction Layer (background MUST stay transparent) */
@@ -1427,8 +1517,10 @@ button.t3-tel-btn-danger:hover {
     rgba(244, 247, 252, 0.56) 100%
   ) !important;
   box-shadow:
-    0 0 0 0.5px rgba(15, 23, 42, 0.09),
-    0 20px 44px rgba(15, 23, 42, 0.15),
+    0 24px 52px -10px rgba(15, 23, 42, 0.17),
+    0 10px 22px -6px rgba(15, 23, 42, 0.10),
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 0 0 0.75px rgba(15, 23, 42, 0.07),
     inset 0 2px 1px rgba(255, 255, 255, 1),
     inset 0 -2px 4px rgba(255, 255, 255, 0.65),
     inset 0 0 14px rgba(255, 255, 255, 0.35) !important;
@@ -1449,7 +1541,6 @@ button.t3-tel-btn-danger:hover {
     inset 0 0 16px rgba(255, 255, 255, 0.06) !important;
 }
 [data-slot="composer-host"]:focus-within {
-  transform: translateY(-1.5px);
   box-shadow:
     0 0 0 0.75px rgba(15, 23, 42, 0.13),
     0 24px 50px rgba(15, 23, 42, 0.18),
@@ -1541,18 +1632,43 @@ button.t3-tel-btn-danger:hover {
   display: none !important;
 }
 
-/* Harmonized Telemetry Footer Strip Inside Sculpted Dock */
+/* Harmonized Telemetry Footer Strip Inside Sculpted Dock (Optical Faded Hairline + Aligned Edges) */
 [data-slot="composer-host"] [data-slot="composer-telemetry-strip"] {
   position: relative;
   z-index: 2;
-  padding: 5px 14px 8px !important;
-  border-top: 1px solid rgba(15, 23, 42, 0.065);
+  padding: 6px 16px 9px !important;
+  border-top: 0 !important;
   background: rgba(255, 255, 255, 0.24);
+}
+[data-slot="composer-host"] [data-slot="composer-telemetry-strip"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(15, 23, 42, 0.08) 10%,
+    rgba(15, 23, 42, 0.08) 90%,
+    transparent 100%
+  );
 }
 .dark [data-slot="composer-host"] [data-slot="composer-telemetry-strip"],
 [data-theme="dark"] [data-slot="composer-host"] [data-slot="composer-telemetry-strip"] {
-  border-top-color: rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.03);
+}
+.dark [data-slot="composer-host"] [data-slot="composer-telemetry-strip"]::before,
+[data-theme="dark"] [data-slot="composer-host"] [data-slot="composer-telemetry-strip"]::before {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.10) 10%,
+    rgba(255, 255, 255, 0.10) 90%,
+    transparent 100%
+  );
 }
 
 /* Option D Tactile Convex Liquid Glass Micro-Buttons (Attach / Voice / Circular Icon Controls) */
@@ -1638,11 +1754,25 @@ button.t3-tel-btn-danger:hover {
 
 /* Floating Inset Shell (Expanded Left Sidebar Only — Zero Gray Tray, Unclipped 3D Shadow) */
 [data-slot="sidebar"][data-side="left"]:not([data-state="collapsed"]) [data-slot="sidebar-container"] {
-  padding: 12px 10px 12px 12px !important;
+  padding: 8px 10px 12px 10px !important;
   background: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
   overflow: visible !important;
+}
+
+/* Pixel-Perfect macOS Traffic-Light Centerline Alignment (8px + 36px/2 = 26px) + Unclipped → Arrow */
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"] .drag-region {
+  height: calc(var(--workspace-topbar-height, 52px) - 16px) !important;
+  min-height: calc(var(--workspace-topbar-height, 52px) - 16px) !important;
+  padding-right: 6px !important;
+}
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"] .drag-region > div {
+  overflow: visible !important;
+  gap: 2px !important;
+}
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"] .drag-region a[aria-label] {
+  margin-left: calc(var(--workspace-titlebar-content-left, 108px) - 18px) !important;
 }
 
 [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"] {
@@ -1665,10 +1795,9 @@ button.t3-tel-btn-danger:hover {
     0 0 0 0.75px rgba(15, 23, 42, 0.07),
     inset 0 2px 0 #ffffff,
     inset 0 -1px 2px rgba(15, 23, 42, 0.03) !important;
-  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 200ms ease !important;
+  transition: box-shadow 200ms ease !important;
 }
 [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"]:hover {
-  transform: translateY(-1px);
   box-shadow:
     0 28px 58px -10px rgba(15, 23, 42, 0.21),
     0 12px 26px -6px rgba(15, 23, 42, 0.12),
@@ -1819,5 +1948,458 @@ button.t3-tel-btn-danger:hover {
   [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"] {
     background: var(--v9-surface) !important;
     transform: none !important;
+  }
+}
+
+/* ==========================================================================================
+   GLOBAL POLISH: SEAMLESS HEADER, CONVEX TITLEBAR BUTTONS & LIGHT-GLASS CODE BLOCKS
+   Preserves pure white (#ffffff) / dark (#0d0e12) main conversation canvas.
+   ========================================================================================== */
+[data-chat-header] {
+  border-bottom: 0 !important;
+  box-shadow: none !important;
+  background: linear-gradient(
+    180deg,
+    #ffffff 72%,
+    rgba(255, 255, 255, 0.82) 100%
+  ) !important;
+}
+.dark [data-chat-header],
+[data-theme="dark"] [data-chat-header] {
+  background: linear-gradient(
+    180deg,
+    #0d0e12 72%,
+    rgba(13, 14, 18, 0.82) 100%
+  ) !important;
+}
+
+/* Top-Right Titlebar Controls (☰ ◫ ◰) — Convex Liquid Glass Micro-Buttons Matching Composer */
+[data-workspace-titlebar-controls] button {
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.84) !important;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    0 2px 6px rgba(15, 23, 42, 0.06) !important;
+  transition: transform 140ms ease, background 140ms ease, box-shadow 140ms ease !important;
+}
+[data-workspace-titlebar-controls] button:hover:not(:disabled) {
+  background: #ffffff !important;
+  transform: translateY(-0.5px);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 0.5px rgba(15, 23, 42, 0.11),
+    0 4px 10px rgba(15, 23, 42, 0.09) !important;
+}
+.dark [data-workspace-titlebar-controls] button,
+[data-theme="dark"] [data-workspace-titlebar-controls] button {
+  background: rgba(255, 255, 255, 0.09) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 2px 6px rgba(0, 0, 0, 0.34) !important;
+}
+.dark [data-workspace-titlebar-controls] button:hover:not(:disabled),
+[data-theme="dark"] [data-workspace-titlebar-controls] button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16) !important;
+}
+
+/* Conversation Code Blocks & Inline Code Pills — Subtle Crystal Glass Harmony */
+.chat-markdown-codeblock {
+  border-radius: 16px !important;
+  border: 0 !important;
+  background: linear-gradient(
+    180deg,
+    rgba(248, 250, 253, 0.92) 0%,
+    rgba(243, 246, 250, 0.84) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1.5px 0 #ffffff,
+    0 0 0 0.75px rgba(15, 23, 42, 0.065),
+    0 8px 20px -8px rgba(15, 23, 42, 0.08) !important;
+}
+.dark .chat-markdown-codeblock,
+[data-theme="dark"] .chat-markdown-codeblock {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 26, 33, 0.88) 0%,
+    rgba(16, 18, 23, 0.92) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 0.75px rgba(255, 255, 255, 0.09),
+    0 10px 24px -8px rgba(0, 0, 0, 0.45) !important;
+}
+.chat-markdown :not(pre) > code {
+  border-radius: 6px !important;
+  background: rgba(241, 244, 249, 0.86) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 0 0 0.5px rgba(15, 23, 42, 0.06) !important;
+}
+.dark .chat-markdown :not(pre) > code,
+[data-theme="dark"] .chat-markdown :not(pre) > code {
+  background: rgba(255, 255, 255, 0.08) !important;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.11) !important;
+}
+
+/* ==========================================================================================
+   SPLIT-SCREEN POLISH (Items 3, 4)
+   3. Side Chat Split Pane: Symmetrical 24px Floating White Crystal Island + Convex Titlebar Buttons
+   4. User Message Bubbles: Sculpted Cool-White Glass Pills + Improved Compact Button Readability
+   ========================================================================================== */
+
+/* 3. Right Side Chat Split Pane — Symmetrical 24px Pure-White 3D Floating Crystal Island */
+[data-preview-panel-mode="inline"]:not([data-preview-panel-maximized="true"]):has([data-side-chat-pane]) {
+  border-left: 0 !important;
+  margin: 8px 10px 12px 6px !important;
+  height: calc(100% - 20px) !important;
+  border-radius: 24px !important;
+  overflow: hidden !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(251, 252, 255, 0.90) 100%
+  ) !important;
+  box-shadow:
+    0 24px 52px -10px rgba(15, 23, 42, 0.17),
+    0 10px 22px -6px rgba(15, 23, 42, 0.10),
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    0 0 0 0.75px rgba(15, 23, 42, 0.07),
+    inset 0 2px 0 #ffffff !important;
+}
+.dark [data-preview-panel-mode="inline"]:not([data-preview-panel-maximized="true"]):has([data-side-chat-pane]),
+[data-theme="dark"] [data-preview-panel-mode="inline"]:not([data-preview-panel-maximized="true"]):has([data-side-chat-pane]) {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 25, 31, 0.92) 0%,
+    rgba(16, 17, 22, 0.94) 100%
+  ) !important;
+  box-shadow:
+    0 26px 56px -8px rgba(0, 0, 0, 0.78),
+    0 10px 24px -6px rgba(0, 0, 0, 0.58),
+    0 0 0 0.75px rgba(255, 255, 255, 0.14),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.24) !important;
+}
+/* Clean inner header & convex top-right controls inside Side Chat island */
+[data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child {
+  border-bottom-color: rgba(15, 23, 42, 0.06) !important;
+  background: transparent !important;
+}
+.dark [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child,
+[data-theme="dark"] [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child {
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+}
+[data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button[data-size^="icon"],
+[data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child [data-workspace-titlebar-controls] button {
+  border-radius: 999px !important;
+  background: rgba(255, 255, 255, 0.84) !important;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    0 2px 6px rgba(15, 23, 42, 0.06) !important;
+}
+.dark [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button[data-size^="icon"],
+[data-theme="dark"] [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button[data-size^="icon"] {
+  background: rgba(255, 255, 255, 0.09) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12) !important;
+}
+/* Soft Frosted Pill Bar for Side Chat Subheader (Title + Add to conversation / Delete / Close) */
+[data-side-chat-pane] > div:first-child:not([data-chat-column]) {
+  margin: 6px 10px 4px !important;
+  border-radius: 12px !important;
+  border-bottom: 0 !important;
+  background: rgba(244, 246, 250, 0.85) !important;
+  box-shadow: inset 0 1px 0 #ffffff, 0 0 0 0.5px rgba(15, 23, 42, 0.055) !important;
+}
+.dark [data-side-chat-pane] > div:first-child:not([data-chat-column]),
+[data-theme="dark"] [data-side-chat-pane] > div:first-child:not([data-chat-column]) {
+  background: rgba(255, 255, 255, 0.06) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 0 0 0.5px rgba(255, 255, 255, 0.08) !important;
+}
+
+/* 4. Sculpted Cool-White Glass User Message Bubbles (Main Chat + Side Chat) */
+[data-user-message-bubble] {
+  border-radius: 16px !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(244, 246, 251, 0.88) 100%
+  ) !important;
+  border: 0 !important;
+  box-shadow:
+    inset 0 1.5px 0 #ffffff,
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    0 5px 14px -4px rgba(15, 23, 42, 0.10) !important;
+}
+.dark [data-user-message-bubble],
+[data-theme="dark"] [data-user-message-bubble] {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.07) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.24),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 6px 16px -4px rgba(0, 0, 0, 0.42) !important;
+}
+
+/* 4b. Improve Compact Button Legibility in Disabled State */
+[data-thread-details-card] .t3-ctx-compact-btn:disabled {
+  opacity: 0.68 !important;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  [data-preview-panel-mode="inline"]:has([data-side-chat-pane]),
+  [data-user-message-bubble] {
+    background: var(--v9-surface) !important;
+  }
+}
+
+/* ==========================================================================================
+   MOTION PRIMITIVES (4 Zero-Idle Tactile Liquid-Glass Animations)
+   1. Tactile Spring Press + Popover Entry (Emil Kowalski rules)
+   2. Optical Effort Slider Lens Swell (above in [data-lg-thumb])
+   3. AI Generating Silver Breathing Rim Beam + Shimmer Text (strictly [data-t3-working="true"])
+   4. NumberFlow-style Odometer Rolling Percentages (.t3-roll-*)
+   ========================================================================================== */
+
+/* 1. Tactile Spring Press on Convex Liquid Glass Buttons & Pills */
+[data-workspace-titlebar-controls] button,
+[data-slot="composer-host"] [data-chat-composer-footer="true"] button,
+[data-composer-model-trigger],
+[data-thread-details-card] .t3-ctx-compact-btn,
+[data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 160ms ease,
+    box-shadow 180ms ease !important;
+}
+[data-workspace-titlebar-controls] button:active:not(:disabled),
+[data-slot="composer-host"] [data-chat-composer-footer="true"] button:active:not(:disabled),
+[data-composer-model-trigger]:active:not(:disabled),
+[data-thread-details-card] .t3-ctx-compact-btn:active:not(:disabled),
+[data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button:active:not(:disabled) {
+  transform: scale(0.955) translateY(0.5px) !important;
+  transition-duration: 90ms !important;
+}
+
+/* Wide Thread Rows & Model Options — Restrained 0.985 Press Feedback */
+[data-slot="sidebar"][data-side="left"] [data-thread-item],
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"],
+[data-model-picker-content] [role="option"] {
+  transition:
+    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 150ms ease,
+    box-shadow 150ms ease !important;
+}
+[data-slot="sidebar"][data-side="left"] [data-thread-item]:active,
+[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"]:active,
+[data-model-picker-content] [role="option"]:active {
+  transform: scale(0.985) !important;
+  transition-duration: 90ms !important;
+}
+
+/* Floating Liquid Glass Popover Content Spring Entrance (Never transforms the backdrop-filter host!) */
+@keyframes t3-lg-content-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+[data-slot="popover-popup"]:has([data-model-picker-content]) > [data-slot="popover-viewport"],
+[data-thread-details-panel="popover"] [data-thread-details-card] > * {
+  animation: t3-lg-content-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transform-origin: top center;
+}
+
+/* 3. AI Generating Silver Breathing Rim Beam + Shimmer Text (0% Idle Cost) */
+@property --t3-beam-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+@keyframes t3-beam-spin {
+  from {
+    --t3-beam-angle: 0deg;
+  }
+  to {
+    --t3-beam-angle: 360deg;
+  }
+}
+@keyframes t3-composer-breathe-light {
+  0%, 100% {
+    box-shadow:
+      0 0 0 0.75px rgba(15, 23, 42, 0.10),
+      0 20px 44px rgba(15, 23, 42, 0.14),
+      inset 0 2px 1px #ffffff,
+      inset 0 -2px 4px rgba(255, 255, 255, 0.68),
+      inset 0 0 18px rgba(226, 232, 240, 0.36);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(100, 116, 139, 0.22),
+      0 24px 52px rgba(71, 85, 105, 0.19),
+      0 0 24px rgba(148, 163, 184, 0.22),
+      inset 0 2px 1.5px #ffffff,
+      inset 0 -2px 4px rgba(255, 255, 255, 0.78),
+      inset 0 0 22px rgba(226, 232, 240, 0.52);
+  }
+}
+@keyframes t3-composer-breathe-dark {
+  0%, 100% {
+    box-shadow:
+      0 0 0 0.75px rgba(255, 255, 255, 0.16),
+      0 24px 52px rgba(0, 0, 0, 0.62),
+      inset 0 2px 1px rgba(255, 255, 255, 0.32),
+      inset 0 0 16px rgba(255, 255, 255, 0.06);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgba(255, 255, 255, 0.28),
+      0 26px 58px rgba(0, 0, 0, 0.72),
+      0 0 24px rgba(226, 232, 240, 0.14),
+      inset 0 2px 1.5px rgba(255, 255, 255, 0.44),
+      inset 0 0 22px rgba(255, 255, 255, 0.10);
+  }
+}
+[data-slot="composer-host"]:has([data-t3-working="true"]) {
+  animation: t3-composer-breathe-light 3.6s ease-in-out infinite !important;
+}
+.dark [data-slot="composer-host"]:has([data-t3-working="true"]),
+[data-theme="dark"] [data-slot="composer-host"]:has([data-t3-working="true"]) {
+  animation: t3-composer-breathe-dark 3.6s ease-in-out infinite !important;
+}
+[data-slot="composer-host"]:has([data-t3-working="true"])::after {
+  padding: 2px !important;
+  background: conic-gradient(
+    from var(--t3-beam-angle),
+    rgba(148, 163, 184, 0.16) 0deg,
+    rgba(255, 255, 255, 0.98) 48deg,
+    rgba(71, 85, 105, 0.52) 92deg,
+    rgba(226, 232, 240, 0.94) 136deg,
+    rgba(148, 163, 184, 0.14) 210deg,
+    rgba(255, 255, 255, 0.88) 308deg,
+    rgba(148, 163, 184, 0.16) 360deg
+  ) !important;
+  animation: t3-beam-spin 3.4s linear infinite !important;
+}
+.dark [data-slot="composer-host"]:has([data-t3-working="true"])::after,
+[data-theme="dark"] [data-slot="composer-host"]:has([data-t3-working="true"])::after {
+  background: conic-gradient(
+    from var(--t3-beam-angle),
+    rgba(255, 255, 255, 0.12) 0deg,
+    rgba(255, 255, 255, 0.92) 64deg,
+    rgba(186, 230, 253, 0.42) 114deg,
+    rgba(255, 255, 255, 0.14) 198deg,
+    rgba(255, 255, 255, 0.12) 360deg
+  ) !important;
+  animation: t3-beam-spin 3.4s linear infinite !important;
+}
+
+/* Silver Shimmer Text Sweep on Live Generating Telemetry */
+@keyframes t3-text-shimmer {
+  0% {
+    background-position: 180% 50%;
+  }
+  100% {
+    background-position: -80% 50%;
+  }
+}
+.t3-shimmer-text {
+  background: linear-gradient(
+    110deg,
+    rgba(15, 23, 42, 0.56) 28%,
+    rgba(15, 23, 42, 0.96) 50%,
+    rgba(15, 23, 42, 0.56) 72%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+  animation: t3-text-shimmer 2.2s linear infinite;
+}
+.dark .t3-shimmer-text,
+[data-theme="dark"] .t3-shimmer-text {
+  background: linear-gradient(
+    110deg,
+    rgba(255, 255, 255, 0.48) 28%,
+    rgba(255, 255, 255, 0.98) 50%,
+    rgba(255, 255, 255, 0.48) 72%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent !important;
+}
+
+/* 4. Odometer Rolling Percentages (__T3RollNum) */
+.t3-roll-num {
+  display: inline-flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  vertical-align: baseline;
+}
+.t3-roll-col {
+  display: inline-flex;
+  align-items: flex-start;
+  height: 1.2em;
+  line-height: 1.2em;
+  overflow: hidden;
+}
+.t3-roll-strip {
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.t3-roll-dig {
+  display: block;
+  flex: 0 0 1.2em;
+  height: 1.2em;
+  line-height: 1.2em;
+  text-align: center;
+}
+.t3-roll-ch,
+.t3-roll-sfx {
+  display: inline-block;
+  line-height: 1.2em;
+}
+
+/* Accessibility: Honor macOS / OS Reduced Motion */
+@media (prefers-reduced-motion: reduce) {
+  [data-lg-thumb],
+  [data-mono-slider-wrap][data-dragging="true"] [data-lg-thumb],
+  [data-workspace-titlebar-controls] button,
+  [data-slot="composer-host"] [data-chat-composer-footer="true"] button,
+  [data-composer-model-trigger],
+  [data-thread-details-card] .t3-ctx-compact-btn,
+  [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button,
+  [data-slot="sidebar"][data-side="left"] [data-thread-item],
+  [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"],
+  [data-model-picker-content] [role="option"],
+  .t3-roll-strip {
+    transition: none !important;
+  }
+  [data-slot="popover-popup"]:has([data-model-picker-content]) > [data-slot="popover-viewport"],
+  [data-thread-details-panel="popover"] [data-thread-details-card] > *,
+  [data-slot="composer-host"]:has([data-t3-working="true"]),
+  [data-slot="composer-host"]:has([data-t3-working="true"])::after,
+  .t3-shimmer-text {
+    animation: none !important;
+  }
+  .t3-shimmer-text {
+    background: none !important;
+    color: inherit !important;
+    -webkit-background-clip: initial !important;
+    background-clip: initial !important;
   }
 }
