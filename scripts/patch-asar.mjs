@@ -1,0 +1,4930 @@
+#!/usr/bin/env node
+/**
+ * T3 Code Quota & Compact UI Patcher v1.2.0 (macOS app.asar in-place enhancer)
+ *
+ * Upstream projects & credits:
+ * - Official T3 Code: https://github.com/pingdotgg/t3code (MIT License, Copyright (c) 2026 T3 Tools Inc.)
+ * - Restrained Telemetry UI fork: https://github.com/nanami-0713/t3code (MIT License)
+ * - T3 Stardust UX inspiration (Topbar Quota Pills, Model Picker Quota Badges, Burn-rate Forecast):
+ *   https://github.com/zds-xiaoxin/xiaoxin-t3code (MIT License)
+ *
+ * Features applied by this patcher:
+ * 1. Compact 2-Column Limits Grid + Dense Single-Card Pairing (e.g. Cursor + Grok side-by-side on one row).
+ * 2. Multi-Account Side-by-Side Columns (e.g. Antigravity 1 on left, Antigravity 2 on right for instant 20x comparison).
+ * 3. Verified Dynamic Multi-Account Credential Isolation & Sync: exact 35-char OAuth client secret boundary + OAuth verification + per-instance file isolation without breaking browser sign-in.
+ * 4. Custom API Endpoint Visibility: surfaces custom Claude API endpoints cleanly in the Usage -> Limits panel.
+ * 5. Instant Currency Switcher (¥ CNY / $ USD) with localStorage persistence & clean rounded RMB chart axes.
+ * 6. Instant Language Switcher (中 / EN) + Full Usage (Cost / Tokens / Limits) Localization without app restart.
+ * 7. Topbar Quota Pills: live compact multi-pool remaining % & reset countdown pills in the chat header (click to jump to Usage -> Limits).
+ * 8. Model Picker Quota Badges: color-coded remaining % badges right inside the model picker & provider sidebar.
+ * 9. Burn-rate Forecast: real-time depletion pace & time-to-cap forecast on every Usage -> Limits window card.
+ *
+ * SPDX-License-Identifier: MIT
+ */
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import * as crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const __SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const __STARDUST_V9_CSS = fs.existsSync(path.join(__SCRIPT_DIR, "stardust/v9-stardust.css"))
+  ? fs.readFileSync(path.join(__SCRIPT_DIR, "stardust/v9-stardust.css"), "utf8")
+  : "";
+
+function parseArgs(argv) {
+  const opts = {
+    app: "",
+    lang: "zh",
+    dryRun: false,
+    diagnoseAgy: false,
+    profile: "",
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--app" && argv[i + 1]) {
+      opts.app = argv[++i];
+    } else if (arg.startsWith("--app=")) {
+      opts.app = arg.slice("--app=".length);
+    } else if (arg === "--lang" && argv[i + 1]) {
+      opts.lang = argv[++i].toLowerCase();
+    } else if (arg.startsWith("--lang=")) {
+      opts.lang = arg.slice("--lang=".length).toLowerCase();
+    } else if (arg === "--dry-run") {
+      opts.dryRun = true;
+    } else if (arg === "--diagnose-agy") {
+      opts.diagnoseAgy = true;
+    } else if (arg === "--profile" && argv[i + 1]) {
+      opts.profile = argv[++i];
+    } else if (arg.startsWith("--profile=")) {
+      opts.profile = arg.slice("--profile=".length);
+    }
+  }
+  if (!opts.diagnoseAgy && !opts.app) {
+    throw new Error("Missing required --app <path-to-T3-Code.app>");
+  }
+  if (opts.lang !== "zh" && opts.lang !== "en") {
+    throw new Error(`Unsupported --lang "${opts.lang}". Expected "zh" or "en".`);
+  }
+  return opts;
+}
+
+const BLOCK_SIZE = 4 * 1024 * 1024;
+
+function computeIntegrity(buf) {
+  const hash = crypto.createHash("sha256").update(buf).digest("hex");
+  const blocks = [];
+  for (let i = 0; i < buf.length; i += BLOCK_SIZE) {
+    blocks.push(
+      crypto
+        .createHash("sha256")
+        .update(buf.subarray(i, i + BLOCK_SIZE))
+        .digest("hex"),
+    );
+  }
+  return {
+    algorithm: "SHA256",
+    hash,
+    blockSize: BLOCK_SIZE,
+    blocks,
+  };
+}
+
+function getFileNode(header, relPath) {
+  const parts = relPath.split("/").filter(Boolean);
+  let cur = header;
+  for (const part of parts) {
+    if (!cur || !cur.files || !(part in cur.files)) return null;
+    cur = cur.files[part];
+  }
+  return cur;
+}
+
+function listFilesRecursive(node, prefix = "", out = []) {
+  if (!node || !node.files) return out;
+  for (const [name, child] of Object.entries(node.files)) {
+    const rel = prefix ? `${prefix}/${name}` : name;
+    if (child.files) {
+      listFilesRecursive(child, rel, out);
+    } else if (!child.unpacked && child.offset !== undefined) {
+      out.push(rel);
+    }
+  }
+  return out;
+}
+
+export function buildInjectedAssets(defaultLang = "zh") {
+  const safeDefaultLang = defaultLang === "en" ? "en" : "zh";
+  const cssText = `/* T3 Code Quota UI v1.4.8 — Side-by-Side Accounts, Paired Single-Card Providers & Usage Toolbar */
+.t3-quota-sections {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  column-gap: 0.75rem !important;
+  row-gap: 0.875rem !important;
+  align-items: start !important;
+}
+@media (min-width: 768px) {
+  .t3-quota-sections {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    grid-auto-flow: row dense !important;
+  }
+  .t3-quota-sections > :not(.t3-quota-col-1) {
+    grid-column: 1 / -1 !important;
+  }
+  .t3-quota-sections > .t3-quota-col-1 {
+    grid-column: span 1 / span 1 !important;
+  }
+}
+.t3-quota-section {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 0.375rem !important;
+  min-width: 0 !important;
+}
+.t3-quota-grid {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 0.5rem !important;
+}
+@media (min-width: 768px) {
+  .t3-quota-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+.t3-quota-grid-1 {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 0.5rem !important;
+}
+.t3-quota-card {
+  display: grid !important;
+  align-items: center !important;
+  column-gap: 0.75rem !important;
+  row-gap: 0.375rem !important;
+  padding: 0.5rem 0.75rem !important;
+  grid-template-columns: 8.5rem minmax(0, 1fr) !important;
+}
+.t3-usage-yaxis {
+  width: 4.25rem !important;
+}
+.t3-usage-xaxis {
+  padding-left: 4.75rem !important;
+}
+/* v1.2.1: Vivid Model Picker Badges, Full-width Burn-rate Forecast & Draggable Starship Reasoning Effort Slider */
+.t3-q-ok {
+  color: #10b981;
+}
+.t3-q-warn {
+  color: #f59e0b;
+}
+.t3-q-danger {
+  color: #ef4444;
+}
+.t3-mp-quota-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 1.22rem;
+  padding: 0 0.44rem;
+  border-radius: 9999px;
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+}
+.t3-mp-quota-ok {
+  color: #10b981;
+  background: color-mix(in oklab, #10b981 18%, transparent);
+  border-color: color-mix(in oklab, #10b981 42%, transparent);
+}
+.t3-mp-quota-warn {
+  color: #f59e0b;
+  background: color-mix(in oklab, #f59e0b 20%, transparent);
+  border-color: color-mix(in oklab, #f59e0b 45%, transparent);
+}
+.t3-mp-quota-danger {
+  color: #ef4444;
+  background: color-mix(in oklab, #ef4444 20%, transparent);
+  border-color: color-mix(in oklab, #ef4444 48%, transparent);
+}
+.t3-mp-provider-pill {
+  position: absolute;
+  top: 0px;
+  right: 0px;
+  z-index: 40;
+  pointer-events: none;
+  padding: 0 3px;
+  height: 12px;
+  line-height: 12px;
+  border-radius: 9999px;
+  font-size: 8.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  background: var(--background);
+  box-shadow: 0 0 0 1px color-mix(in oklab, currentColor 42%, var(--border));
+}
+.t3-burn-row {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-top: 0.25rem;
+  margin-top: 0.1rem;
+  border-top: 1px dashed color-mix(in oklab, var(--border) 62%, transparent);
+}
+.t3-burn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 100%;
+  padding: 0.16rem 0.5rem;
+  border-radius: 0.4rem;
+  border: 1px solid transparent;
+  font-size: 11px;
+  line-height: 1.3;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.t3-burn-ok {
+  color: #10b981;
+  background: color-mix(in oklab, #10b981 14%, transparent);
+  border-color: color-mix(in oklab, #10b981 30%, transparent);
+}
+.t3-burn-warn {
+  color: #f59e0b;
+  background: color-mix(in oklab, #f59e0b 15%, transparent);
+  border-color: color-mix(in oklab, #f59e0b 34%, transparent);
+}
+.t3-burn-danger {
+  color: #ef4444;
+  background: color-mix(in oklab, #ef4444 16%, transparent);
+  border-color: color-mix(in oklab, #ef4444 38%, transparent);
+}
+.t3-burn-muted {
+  color: var(--muted-foreground);
+  background: color-mix(in oklab, var(--muted) 65%, transparent);
+  border-color: color-mix(in oklab, var(--border) 70%, transparent);
+}
+${__STARDUST_V9_CSS}
+`;
+
+  const runtimeJsText = `(function(){
+  const LANG_KEY = "t3code:quota-ui-lang";
+  const CURR_KEY = "t3code:quota-ui-currency";
+  const RATE_KEY = "t3code:quota-ui-fx-rate";
+  const __scriptDefaultLang = (typeof document !== "undefined" && document.currentScript && document.currentScript.getAttribute("data-default-lang")) || "${safeDefaultLang}";
+  const DEFAULT_LANG = __scriptDefaultLang === "en" ? "en" : "zh";
+  const DEFAULT_RATE = 7.25;
+
+  const EN_TO_ZH = {
+    "New thread": "新建对话",
+    "No project": "无项目",
+    "Choose a project": "选择项目",
+    "Working": "进行中",
+    "Pinned": "已置顶",
+    "Projects": "项目",
+    "Done": "已完成",
+    "Failed": "失败",
+    "Cancelled": "已取消",
+    "Waiting": "等待中",
+    "Approval": "待审批",
+    "Setting up": "准备中",
+    "Settings": "设置",
+    "General": "通用",
+    "Appearance": "外观",
+    "Chat": "对话",
+    "Diffs & PRs": "差异与 PR",
+    "Diffs & pull requests": "差异与拉取请求",
+    "Keybindings": "快捷键",
+    "Providers": "模型提供方",
+    "Threads": "线程",
+    "Browser": "浏览器",
+    "Devices": "设备",
+    "Scheduled tasks": "计划任务",
+    "Source control": "源代码管理",
+    "Worktrees": "工作树",
+    "Environments": "运行环境",
+    "Sharing & access": "共享与访问",
+    "Secrets": "密钥",
+    "Maintenance": "维护",
+    "About": "关于",
+    "Voice": "语音",
+    "Archive": "归档",
+    "Agents": "代理",
+    "Code": "代码",
+    "Connections": "连接",
+    "Usage": "用量与配额",
+    "Usage limits": "配额限制",
+    "Limits": "限额",
+    "Context": "上下文",
+    "Context window": "上下文窗口",
+    "Lineage": "分支脉络",
+    "Side chats": "旁路会话",
+    "Compact": "压缩",
+    "Other model pools": "其他模型配额池",
+    "Other active subscriptions": "其他活跃订阅",
+    "Full limits panel": "完整配额面板",
+    "Refresh quota": "刷新配额",
+    "Cached context": "已缓存上下文",
+    "Uncached context": "未缓存上下文",
+    "Used context": "已用上下文",
+    "Free space": "剩余空间",
+    "Autocompact buffer": "自动压缩缓冲",
+    "Prompt cache": "提示词缓存",
+    "First answer": "首屏回复",
+    "Gen speed": "生成速度",
+    "End-to-end": "端到端速度",
+    "Duration": "耗时",
+    "Wall time": "总耗时",
+    "Local": "本地",
+    "Worktree": "工作树",
+    "Default": "默认",
+    "Plan": "规划",
+    "Full access": "完全访问",
+    "Auto": "自动",
+    "Auto-accept edits": "自动接受编辑",
+    "Supervised": "受监督",
+    "Approval required": "需审批",
+    "Check for updates": "检查更新",
+    "Check for Updates": "检查更新",
+    "Install update": "安装更新",
+    "Restart to update": "重启以更新",
+    "All environments": "全部环境",
+    "All providers": "全部厂商"
+  };
+
+  const ZH_TO_EN = {};
+  for (const [en, zh] of Object.entries(EN_TO_ZH)) {
+    if (!(zh in ZH_TO_EN)) ZH_TO_EN[zh] = en;
+  }
+
+  const WINDOW_LABELS_ZH = {
+    "Session": "当前会话",
+    "Weekly": "每周额度",
+    "Monthly": "每月额度",
+    "Monthly spend": "月度消费",
+    "Monthly credit limit": "月度额度上限",
+    "Overall": "总配额",
+    "Cursor Models": "Cursor 模型",
+    "Other Models": "第三方模型",
+    "Custom API": "自定义 API",
+    "Go · Session": "Go · 当前会话",
+    "Go · Weekly": "Go · 每周额度",
+    "Go · Monthly": "Go · 每月额度",
+    "5-hour window": "5小时窗口",
+    "7-day window": "7天窗口",
+    "5-hour reset": "5小时重置券",
+    "Weekly reset": "每周重置券",
+    "Full reset": "全量重置券"
+  };
+
+  function getLang() {
+    try {
+      const v = window.localStorage.getItem(LANG_KEY);
+      if (v === "zh" || v === "en") return v;
+    } catch {}
+    return DEFAULT_LANG;
+  }
+
+  function getCurrency() {
+    try {
+      const v = window.localStorage.getItem(CURR_KEY);
+      if (v === "CNY" || v === "USD") return v;
+    } catch {}
+    return "USD";
+  }
+
+  function getRate() {
+    try {
+      const raw = window.localStorage.getItem(RATE_KEY);
+      if (raw !== null) {
+        const n = Number(raw);
+        if (Number.isFinite(n) && n > 0) return n;
+      }
+    } catch {}
+    return DEFAULT_RATE;
+  }
+
+  function translateWindowLabel(label) {
+    if (!label || typeof label !== "string" || getLang() !== "zh") return label;
+    if (label in WINDOW_LABELS_ZH) return WINDOW_LABELS_ZH[label];
+    let out = label;
+    out = out.replace(/Claude\\s*&\\s*GPT\\s*\\(shared\\)/gi, "Claude / GPT 共享");
+    out = out.replace(/^Weekly\\s*·\\s*/, "每周额度 · ");
+    out = out.replace(/^Session\\s*·\\s*/, "当前会话 · ");
+    out = out.replace(/\\s*·\\s*5-hour$/i, " · 5小时");
+    out = out.replace(/\\s*·\\s*5h$/i, " · 5小时");
+    out = out.replace(/\\s*·\\s*7-day$/i, " · 7天");
+    out = out.replace(/\\s*·\\s*7d$/i, " · 7天");
+    out = out.replace(/\\s*·\\s*Weekly$/i, " · 每周");
+    out = out.replace(/\\s*·\\s*Monthly$/i, " · 每月");
+    out = out.replace(/\\s*·\\s*Quota$/i, " · 配额");
+    return out;
+  }
+
+  const SKIP_SELECTOR = "[data-quota-ui-managed], .chat-markdown, .composer-tiptap, pre, code, [data-thread-terminal-drawer], [data-file-explorer], script, style, textarea, input";
+  const origNodeMap = new WeakMap();
+
+  function applyDomI18n(root) {
+    if (!root) return;
+    const zhMode = getLang() === "zh";
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const val = node.nodeValue;
+      if (!val) continue;
+      const parent = node.parentElement;
+      if (!parent || parent.closest(SKIP_SELECTOR)) continue;
+      const trimmed = val.trim();
+      if (!trimmed) continue;
+      if (zhMode) {
+        if (trimmed in EN_TO_ZH) {
+          const replacement = EN_TO_ZH[trimmed];
+          if (replacement && trimmed !== replacement) {
+            if (!origNodeMap.has(node)) origNodeMap.set(node, val);
+            node.nodeValue = val.replace(trimmed, replacement);
+          }
+        }
+      } else {
+        if (origNodeMap.has(node)) {
+          const orig = origNodeMap.get(node);
+          origNodeMap.delete(node);
+          if (val !== orig) node.nodeValue = orig;
+        } else if (trimmed in ZH_TO_EN) {
+          const replacement = ZH_TO_EN[trimmed];
+          if (replacement && trimmed !== replacement) {
+            origNodeMap.set(node, val);
+            node.nodeValue = val.replace(trimmed, replacement);
+          }
+        }
+      }
+    }
+  }
+
+  function syncDataset() {
+    const lang = getLang();
+    const curr = getCurrency();
+    document.documentElement.dataset.quotaUiLang = lang;
+    document.documentElement.dataset.quotaUiCurrency = curr;
+  }
+
+  function emitChange() {
+    syncDataset();
+    if (document.body) applyDomI18n(document.body);
+    window.dispatchEvent(
+      new CustomEvent("t3-quota-ui:change", {
+        detail: { lang: getLang(), currency: getCurrency(), rate: getRate() }
+      })
+    );
+  }
+
+  function fmtDurShort(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    const zh = getLang() === "zh";
+    const mins = Math.max(1, Math.round(ms / 60000));
+    if (mins < 60) return zh ? mins + "分" : mins + "m";
+    const hrs = Math.round(mins / 60);
+    if (hrs < 48) return zh ? hrs + "h" : hrs + "h";
+    const days = Math.round(hrs / 24);
+    return zh ? days + "天" : days + "d";
+  }
+
+  function fmtDurLong(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) return "";
+    const zh = getLang() === "zh";
+    const totalMins = Math.max(1, Math.round(ms / 60000));
+    if (totalMins < 60) return zh ? totalMins + "分钟" : totalMins + "m";
+    const totalHrs = Math.floor(totalMins / 60);
+    const remMins = totalMins % 60;
+    if (totalHrs < 24) {
+      if (zh) return remMins > 0 ? totalHrs + "小时" + remMins + "分" : totalHrs + "小时";
+      return remMins > 0 ? totalHrs + "h " + remMins + "m" : totalHrs + "h";
+    }
+    const days = Math.floor(totalHrs / 24);
+    const remHrs = totalHrs % 24;
+    if (zh) return remHrs > 0 ? days + "天" + remHrs + "小时" : days + "天";
+    return remHrs > 0 ? days + "d " + remHrs + "h" : days + "d";
+  }
+
+  function inferWindowDurationMs(win, remMs) {
+    if (win && Number.isFinite(win.windowDurationMs) && win.windowDurationMs > 0) return win.windowDurationMs;
+    const kind = String(win?.kind || "").toLowerCase();
+    const lbl = String(win?.label || "").toLowerCase();
+    if (kind === "session" || /5[- ]?hour|5h|session|会话/.test(lbl)) return 5 * 3600000;
+    if (kind === "weekly" || /7[- ]?day|7d|weekly|每周/.test(lbl)) return 7 * 86400000;
+    if (kind === "monthly" || /month|每月|月度/.test(lbl)) return 30 * 86400000;
+    if (Number.isFinite(remMs) && remMs > 0) {
+      if (remMs <= 6 * 3600000) return 5 * 3600000;
+      if (remMs <= 8 * 86400000) return 7 * 86400000;
+      if (remMs <= 32 * 86400000) return 30 * 86400000;
+    }
+    return 0;
+  }
+
+  function computeBurnForecast(poolOrWin, nowInput) {
+    if (!poolOrWin) return null;
+    const zh = getLang() === "zh";
+    const now = Number.isFinite(nowInput) ? nowInput : Date.now();
+    const firstWin = Array.isArray(poolOrWin.columns)
+      ? (poolOrWin.columns.find((c) => c && c.window)?.window || null)
+      : poolOrWin;
+    const rawRem = Number.isFinite(poolOrWin.remainingPercent)
+      ? poolOrWin.remainingPercent
+      : (firstWin && Number.isFinite(firstWin.usedPercent) ? Math.round(100 - firstWin.usedPercent) : null);
+    if (rawRem === null || !Number.isFinite(rawRem)) return null;
+    const remaining = Math.max(0, Math.min(100, rawRem));
+    const used = 100 - remaining;
+
+    if (firstWin && firstWin.id === "custom_api") return null;
+    if (remaining >= 99) {
+      return {
+        tone: "ok",
+        text: zh ? "✨ 满血可用" : "✨ Full capacity",
+        title: zh ? "当前窗口额度几乎未消耗" : "Window quota is at full capacity"
+      };
+    }
+    if (remaining <= 0) {
+      return {
+        tone: "danger",
+        text: zh ? "🛑 已触顶 · 等待重置" : "🛑 Depleted · awaiting reset",
+        title: zh ? "当前窗口额度已耗尽" : "Window quota is depleted"
+      };
+    }
+
+    const resetsAtMs = firstWin?.resetsAt ? Date.parse(firstWin.resetsAt) : NaN;
+    const remMs = Number.isFinite(resetsAtMs) ? resetsAtMs - now : NaN;
+    const durMs = inferWindowDurationMs({
+      windowDurationMs: firstWin?.windowDurationMs,
+      kind: poolOrWin.kind || firstWin?.kind,
+      label: poolOrWin.label || firstWin?.label
+    }, remMs);
+
+    if (!Number.isFinite(remMs) || remMs <= 0 || !durMs || durMs <= remMs) {
+      const tone = remaining >= 50 ? "ok" : remaining >= 20 ? "warn" : "danger";
+      return {
+        tone,
+        text: zh ? (remaining >= 50 ? "✅ 节奏平稳 · 余量充足" : remaining >= 20 ? "⚡ 注意消耗节奏" : "🔥 余量偏低") : (remaining >= 50 ? "✅ Healthy headroom" : remaining >= 20 ? "⚡ Watch pace" : "🔥 Low quota"),
+        title: ""
+      };
+    }
+
+    const elapsedMs = durMs - remMs;
+    if (elapsedMs < 120000) {
+      return {
+        tone: "ok",
+        text: zh ? "✨ 新窗口刚重置" : "✨ Fresh window",
+        title: zh ? "窗口刚刚开始，暂无足够消耗样本" : "Window just reset"
+      };
+    }
+
+    const ratePerMs = used / elapsedMs;
+    const ttfMs = ratePerMs > 0 ? remaining / ratePerMs : Infinity;
+    if (ttfMs < remMs * 0.92) {
+      const durStr = fmtDurLong(ttfMs);
+      const tone = ttfMs < remMs * 0.5 || remaining <= 20 ? "danger" : "warn";
+      return {
+        tone,
+        text: zh ? "⚡ 消耗偏快 · 约 " + durStr + " 后触顶" : "⚡ Fast · ~" + durStr + " to cap",
+        title: zh
+          ? "按当前消耗速率，预计将在重置前约 " + durStr + " 耗尽额度"
+          : "At current burn rate, quota will hit 0% in ~" + durStr + " before reset"
+      };
+    }
+
+    const projectedLeft = Math.max(0, Math.min(100, Math.round(remaining - ratePerMs * remMs)));
+    return {
+      tone: "ok",
+      text: zh ? "✅ 节奏平稳 · 重置前够用 (余~" + projectedLeft + "%)" : "✅ Steady · ~" + projectedLeft + "% at reset",
+      title: zh
+        ? "按当前速率，窗口重置时预计仍剩约 " + projectedLeft + "%"
+        : "At current burn rate, ~" + projectedLeft + "% will remain at reset"
+    };
+  }
+
+  function toneForRemaining(rem) {
+    return rem >= 50 ? "ok" : rem >= 20 ? "warn" : "danger";
+  }
+
+  function extractWindows(entry) {
+    const ul = entry?.usageLimits || entry?.snapshot?.usageLimits;
+    if (!ul || ul.unavailable || !Array.isArray(ul.windows)) return [];
+    return ul.windows.filter((w) => w && w.id !== "custom_api" && Number.isFinite(w.usedPercent));
+  }
+
+  function pickWindowForModel(windows, modelSlug) {
+    if (!windows || windows.length === 0) return null;
+    let pool = windows;
+    if (modelSlug) {
+      const slugLower = String(modelSlug).toLowerCase();
+      const matched = windows.filter((w) => Array.isArray(w.modelIds) && w.modelIds.some((m) => String(m).toLowerCase() === slugLower || slugLower.includes(String(m).toLowerCase())));
+      if (matched.length > 0) pool = matched;
+    }
+    return pool.reduce((best, cur) => (!best || cur.usedPercent > best.usedPercent ? cur : best), null);
+  }
+
+  function getProviderQuota(entry, modelSlug, nowInput) {
+    const wins = extractWindows(entry);
+    if (wins.length === 0) return null;
+    const now = Number.isFinite(nowInput) ? nowInput : Date.now();
+    const target = pickWindowForModel(wins, modelSlug);
+    if (!target) return null;
+    const remaining = Math.max(0, Math.min(100, Math.round(100 - target.usedPercent)));
+    const remMs = target.resetsAt ? Date.parse(target.resetsAt) - now : NaN;
+    const resetShort = Number.isFinite(remMs) && remMs > 0 ? fmtDurShort(remMs) : "";
+    const zh = getLang() === "zh";
+    const lines = wins.map((w) => {
+      const r = Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)));
+      const wRemMs = w.resetsAt ? Date.parse(w.resetsAt) - now : NaN;
+      const wReset = Number.isFinite(wRemMs) && wRemMs > 0 ? " · ↻ " + fmtDurLong(wRemMs) : "";
+      const fc = computeBurnForecast(w, now);
+      const fcTxt = fc ? " (" + fc.text + ")" : "";
+      return translateWindowLabel(w.label || w.kind || w.id) + ": " + r + "%" + (zh ? " 剩余" : " left") + wReset + fcTxt;
+    });
+    return {
+      remaining,
+      tone: toneForRemaining(remaining),
+      resetShort,
+      tooltip: (entry.displayName || entry.driverKind || entry.provider || "") + "\\n" + lines.join("\\n")
+    };
+  }
+
+  let __activePopover = { id: null, el: null, cleanup: null };
+  function closeActivePopover() {
+    if (__activePopover.cleanup) { try { __activePopover.cleanup(); } catch {} }
+    if (__activePopover.el) { try { __activePopover.el.remove(); } catch {} }
+    __activePopover = { id: null, el: null, cleanup: null };
+  }
+
+  function fmtBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + " GB";
+    if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + " MB";
+    if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return Math.round(bytes) + " B";
+  }
+
+  function __placePopover(pop, anchorEl, preferredSide) {
+    const margin = 12;
+    const gap = 8;
+    const rect = anchorEl?.getBoundingClientRect?.();
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 800;
+    const popW = pop.offsetWidth || 304;
+    let left = rect ? rect.left + rect.width / 2 - popW / 2 : vw - popW - 24;
+    if (preferredSide === "top-end" && rect) left = rect.right - popW;
+    else if (preferredSide === "top-start" && rect) left = rect.left;
+    left = Math.max(margin, Math.min(vw - popW - margin, left));
+
+    const naturalH = pop.scrollHeight || pop.offsetHeight || 220;
+    let topPos = 44;
+    let maxH = vh - margin * 2;
+    if (rect) {
+      const spaceBelow = Math.max(0, vh - rect.bottom - margin - gap);
+      const spaceAbove = Math.max(0, rect.top - margin - gap);
+      const preferTop = preferredSide === "top" || preferredSide === "top-end" || preferredSide === "top-start";
+      const openAbove = preferTop
+        ? (spaceAbove >= naturalH || spaceAbove >= spaceBelow)
+        : (spaceBelow < naturalH && spaceAbove > spaceBelow);
+      if (openAbove) {
+        maxH = Math.max(140, Math.min(vh - margin * 2, spaceAbove));
+        const usedH = Math.min(naturalH, maxH);
+        topPos = Math.max(margin, rect.top - usedH - gap);
+      } else {
+        maxH = Math.max(140, Math.min(vh - margin * 2, spaceBelow));
+        const usedH = Math.min(naturalH, maxH);
+        topPos = Math.max(margin, Math.min(vh - usedH - margin, rect.bottom + gap));
+      }
+    }
+    pop.style.maxHeight = Math.round(maxH) + "px";
+    pop.style.left = Math.round(left) + "px";
+    pop.style.top = Math.round(topPos) + "px";
+  }
+
+  function __el(tag, opts, ...children) {
+    const node = document.createElement(tag);
+    if (opts) {
+      if (opts.className) node.className = opts.className;
+      if (opts.style) node.style.cssText = opts.style;
+      if (opts.text !== undefined) node.textContent = String(opts.text);
+      if (opts.attrs) {
+        for (const [k, v] of Object.entries(opts.attrs)) {
+          if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+        }
+      }
+    }
+    for (const c of children) {
+      if (c === null || c === undefined || c === false) continue;
+      node.appendChild(typeof c === "string" || typeof c === "number" ? document.createTextNode(String(c)) : c);
+    }
+    return node;
+  }
+
+  function openCacheCleaner() {
+    const existing = document.getElementById("t3-cache-cleaner-modal");
+    if (existing) existing.remove();
+    const zh = getLang() === "zh";
+    const backdrop = document.createElement("div");
+    backdrop.id = "t3-cache-cleaner-modal";
+    backdrop.className = "t3-cache-modal-backdrop";
+    backdrop.setAttribute("data-quota-ui-managed", "true");
+    const modal = document.createElement("div");
+    modal.className = "t3-cache-modal";
+    backdrop.appendChild(modal);
+    const closeModal = () => {
+      if (state.cleaning) return;
+      document.removeEventListener("keydown", onKey, true);
+      backdrop.remove();
+    };
+    const onKey = (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeModal();
+      }
+    };
+    document.addEventListener("keydown", onKey, true);
+    backdrop.addEventListener("click", (e) => { if (e.target === backdrop) closeModal(); });
+    document.body.appendChild(backdrop);
+
+    let state = { loading: true, cleaning: false, error: "", data: null, selected: new Set(), result: null };
+
+    function render() {
+      modal.replaceChildren();
+      const head = __el(
+        "div",
+        { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;" },
+        __el(
+          "div",
+          null,
+          __el("div", { style: "font-size:15px;font-weight:700;", text: zh ? "🧹 macOS 磁盘缓存清理中心" : "🧹 macOS Disk Cache Cleaner" }),
+          __el("div", { style: "font-size:11.5px;color:var(--v9-fg-2);margin-top:2px;", text: zh ? "先预览各目录占用再确认清理 · 绝不触碰会话数据库、项目与账号凭证" : "Preview exact sizes before cleaning · never touches databases, threads, or auth tokens" })
+        )
+      );
+      const closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "t3-pin-bar-btn";
+      closeBtn.textContent = zh ? "关闭" : "Close";
+      closeBtn.disabled = state.cleaning;
+      closeBtn.onclick = () => closeModal();
+      head.appendChild(closeBtn);
+      modal.appendChild(head);
+
+      if (state.loading) {
+        const p = document.createElement("div");
+        p.style.cssText = "padding:24px 0;text-align:center;font-size:12.5px;color:var(--v9-fg-2);";
+        p.textContent = zh ? "正在扫描本机安全缓存目录…" : "Scanning safe cache directories…";
+        modal.appendChild(p);
+        return;
+      }
+      if (state.error) {
+        const err = document.createElement("div");
+        err.style.cssText = "padding:12px;border-radius:10px;background:var(--v9-bad-bg);color:var(--v9-bad);font-size:12px;";
+        err.textContent = state.error;
+        modal.appendChild(err);
+        return;
+      }
+      if (state.result) {
+        const ok = document.createElement("div");
+        ok.style.cssText = "padding:10px 12px;border-radius:10px;margin-bottom:10px;background:var(--v9-ok-bg);color:var(--v9-ok);font-size:12px;font-weight:600;";
+        ok.textContent = zh
+          ? "✅ 清理完成：已释放 " + fmtBytes(state.result.freedBytes) + "（共清理 " + state.result.removedFiles + " 个缓存文件）"
+          : "✅ Cleaned " + fmtBytes(state.result.freedBytes) + " (" + state.result.removedFiles + " files removed)";
+        modal.appendChild(ok);
+      }
+
+      const items = state.data?.items || [];
+      const list = document.createElement("div");
+      list.style.cssText = "display:flex;flex-direction:column;gap:8px;margin-bottom:14px;";
+      for (const item of items) {
+        const row = document.createElement("label");
+        row.className = "t3-cache-row";
+        row.style.cursor = item.bytes > 0 ? "pointer" : "default";
+        const left = document.createElement("div");
+        left.style.cssText = "display:flex;align-items:flex-start;gap:8px;min-width:0;";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = state.selected.has(item.id);
+        cb.disabled = item.bytes <= 0 || state.cleaning;
+        cb.style.marginTop = "3px";
+        cb.onchange = () => {
+          if (cb.checked) state.selected.add(item.id);
+          else state.selected.delete(item.id);
+          render();
+        };
+        const info = __el(
+          "div",
+          { style: "min-width:0;" },
+          __el("div", { style: "font-size:12.5px;font-weight:600;", text: zh ? item.labelZh : item.labelEn }),
+          __el("div", { style: "font-size:11px;color:var(--v9-fg-2);margin-top:1px;", text: zh ? item.descZh : item.descEn }),
+          __el("div", { style: "font-size:10.5px;color:var(--v9-fg-3);margin-top:2px;word-break:break-all;", text: item.displayPath || "" })
+        );
+        left.appendChild(cb);
+        left.appendChild(info);
+        const right = __el(
+          "div",
+          { style: "text-align:right;flex-shrink:0;" },
+          __el("div", { style: "font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;", text: fmtBytes(item.bytes) }),
+          __el("div", { style: "font-size:10.5px;color:var(--v9-fg-3);", text: String(item.files || 0) + (zh ? " 个文件" : " files") })
+        );
+        row.appendChild(left);
+        row.appendChild(right);
+        list.appendChild(row);
+      }
+      modal.appendChild(list);
+
+      let selBytes = 0;
+      for (const it of items) { if (state.selected.has(it.id)) selBytes += it.bytes; }
+      const foot = document.createElement("div");
+      foot.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:10px;border-top:0.5px solid var(--v9-hair);";
+      const summary = __el(
+        "div",
+        { style: "font-size:12px;color:var(--v9-fg-2);" },
+        zh ? "已选可释放：" : "Selected to free: ",
+        __el("b", { style: "color:var(--v9-fg);", text: fmtBytes(selBytes) })
+      );
+      const actions = document.createElement("div");
+      actions.style.cssText = "display:flex;gap:8px;";
+      const rescanBtn = document.createElement("button");
+      rescanBtn.type = "button";
+      rescanBtn.className = "t3-pin-bar-btn";
+      rescanBtn.textContent = zh ? "重新扫描" : "Rescan";
+      rescanBtn.disabled = state.cleaning;
+      rescanBtn.onclick = () => scan();
+      const cleanBtn = document.createElement("button");
+      cleanBtn.type = "button";
+      cleanBtn.className = "t3-pin-bar-btn send";
+      cleanBtn.disabled = state.cleaning || state.selected.size === 0 || selBytes <= 0;
+      cleanBtn.textContent = state.cleaning ? (zh ? "清理中…" : "Cleaning…") : (zh ? "确认清理所选 (" + fmtBytes(selBytes) + ")" : "Clean Selected (" + fmtBytes(selBytes) + ")");
+      cleanBtn.onclick = async () => {
+        state.cleaning = true;
+        state.result = null;
+        render();
+        try {
+          const ids = Array.from(state.selected).join(",");
+          const resp = await fetch("/api/assets/__t3_cache_clean?confirm=1&ids=" + encodeURIComponent(ids), {
+            method: "POST",
+            headers: { "x-t3-quota-ui": "1" }
+          });
+          const json = await resp.json();
+          if (!resp.ok) throw new Error(json.error || "Clean failed");
+          state.result = json;
+          state.data = json;
+          state.selected = new Set((json.items || []).filter((x) => x.bytes > 0 && x.defaultSelected !== false).map((x) => x.id));
+        } catch (e) {
+          state.error = String(e.message || e);
+        } finally {
+          state.cleaning = false;
+          render();
+        }
+      };
+      actions.appendChild(rescanBtn);
+      actions.appendChild(cleanBtn);
+      foot.appendChild(summary);
+      foot.appendChild(actions);
+      modal.appendChild(foot);
+    }
+
+    async function scan() {
+      state.loading = true;
+      state.error = "";
+      render();
+      try {
+        const resp = await fetch("/api/assets/__t3_cache_scan", {
+          headers: { "x-t3-quota-ui": "1" }
+        });
+        const json = await resp.json();
+        if (!resp.ok) throw new Error(json.error || "Scan failed");
+        state.data = json;
+        state.selected = new Set((json.items || []).filter((x) => x.bytes > 0 && x.defaultSelected !== false).map((x) => x.id));
+      } catch (e) {
+        state.error = String(e.message || e);
+      } finally {
+        state.loading = false;
+        render();
+      }
+    }
+    scan();
+  }
+
+  let __pinState = { active: false, pins: [], overlay: null, listeners: new Set() };
+  function notifyPinListeners() {
+    for (const fn of __pinState.listeners) { try { fn({ active: __pinState.active, count: __pinState.pins.length }); } catch {} }
+  }
+  function clearPinOverlay() {
+    if (__pinState.overlay) { __pinState.overlay.remove(); __pinState.overlay = null; }
+    __pinState.active = false;
+    __pinState.pins = [];
+    notifyPinListeners();
+  }
+  function renderPinOverlay() {
+    const ov = __pinState.overlay;
+    if (!ov) return;
+    ov.replaceChildren();
+    const zh = getLang() === "zh";
+    __pinState.pins.forEach((pin, idx) => {
+      const m = document.createElement("button");
+      m.type = "button";
+      m.className = "t3-pin-marker";
+      m.style.left = pin.xPct.toFixed(1) + "%";
+      m.style.top = pin.yPct.toFixed(1) + "%";
+      m.textContent = String(idx + 1);
+      m.title = pin.note || (zh ? "点击编辑批注" : "Click to edit note");
+      m.onclick = (ev) => { ev.stopPropagation(); pin.editing = !pin.editing; renderPinOverlay(); };
+      ov.appendChild(m);
+      if (pin.editing) {
+        const pop = document.createElement("div");
+        pop.className = "t3-pin-popover";
+        pop.style.left = Math.min(72, Math.max(4, pin.xPct)) + "%";
+        pop.style.top = Math.min(76, Math.max(8, pin.yPct + 2)) + "%";
+        pop.onclick = (ev) => ev.stopPropagation();
+        const ta = document.createElement("textarea");
+        ta.placeholder = zh ? "输入针对此处的修改意见…" : "Describe change for this spot…";
+        ta.value = pin.note || "";
+        ta.oninput = () => { pin.note = ta.value; };
+        const bar = document.createElement("div");
+        bar.style.cssText = "display:flex;justify-content:space-between;gap:6px;margin-top:6px;";
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "t3-pin-bar-btn";
+        del.textContent = zh ? "删除" : "Delete";
+        del.onclick = () => { __pinState.pins.splice(idx, 1); renderPinOverlay(); notifyPinListeners(); };
+        const ok = document.createElement("button");
+        ok.type = "button";
+        ok.className = "t3-pin-bar-btn send";
+        ok.textContent = zh ? "保存" : "Done";
+        ok.onclick = () => { pin.editing = false; renderPinOverlay(); };
+        bar.appendChild(del);
+        bar.appendChild(ok);
+        pop.appendChild(ta);
+        pop.appendChild(bar);
+        ov.appendChild(pop);
+        setTimeout(() => ta.focus(), 10);
+      }
+    });
+  }
+  function findComposerEditor() {
+    return document.querySelector('[data-testid="composer-editor"][contenteditable="true"], .composer-tiptap[contenteditable="true"], .composer-tiptap [contenteditable="true"], [data-chat-composer-form] [contenteditable="true"], [data-slot="composer"] [contenteditable="true"], [data-slot="composer"] textarea');
+  }
+  function findActivePreviewViewport(anchorEl) {
+    const all = Array.from(document.querySelectorAll("[data-preview-viewport]"));
+    if (all.length === 0) return null;
+    if (all.length === 1) return all[0];
+    const isVisible = (el) => {
+      try {
+        const cs = getComputedStyle(el);
+        if (cs.display === "none" || cs.visibility === "hidden" || Number.parseFloat(cs.opacity) === 0 || cs.pointerEvents === "none") return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      } catch {
+        return false;
+      }
+    };
+    const visible = all.filter(isVisible);
+    const activeVisible = visible.filter((el) => el.getAttribute("data-preview-rendering") === "active");
+    const pool = activeVisible.length > 0 ? activeVisible : (visible.length > 0 ? visible : all.filter((el) => el.getAttribute("data-preview-rendering") === "active"));
+    const candidates = pool.length > 0 ? pool : all;
+    if (candidates.length === 1 || !anchorEl || typeof anchorEl.getBoundingClientRect !== "function") {
+      return candidates[0];
+    }
+    const ar = anchorEl.getBoundingClientRect();
+    const ax = ar.left + ar.width / 2;
+    let best = candidates[0];
+    let bestScore = Infinity;
+    for (const el of candidates) {
+      const r = el.getBoundingClientRect();
+      const insideX = ax >= r.left - 8 && ax <= r.right + 8;
+      const dx = insideX ? 0 : Math.min(Math.abs(ax - r.left), Math.abs(ax - r.right));
+      const dy = Math.abs(r.top - ar.bottom);
+      const score = dx * 4 + dy;
+      if (score < bestScore) { bestScore = score; best = el; }
+    }
+    return best;
+  }
+  function togglePreviewPins(anchorEl) {
+    if (__pinState.active) { clearPinOverlay(); return; }
+    const vp = findActivePreviewViewport(anchorEl);
+    if (!vp) return;
+    if (getComputedStyle(vp).position === "static") vp.style.position = "relative";
+    const ov = document.createElement("div");
+    ov.className = "t3-pin-overlay";
+    ov.setAttribute("data-quota-ui-managed", "true");
+    ov.addEventListener("click", (ev) => {
+      const rect = ov.getBoundingClientRect();
+      const xPct = Math.max(2, Math.min(98, ((ev.clientX - rect.left) / Math.max(1, rect.width)) * 100));
+      const yPct = Math.max(4, Math.min(96, ((ev.clientY - rect.top) / Math.max(1, rect.height)) * 100));
+      __pinState.pins.forEach((p) => { p.editing = false; });
+      __pinState.pins.push({ xPct, yPct, note: "", editing: true });
+      renderPinOverlay();
+      notifyPinListeners();
+    });
+    vp.appendChild(ov);
+    __pinState.overlay = ov;
+    __pinState.active = true;
+    __pinState.pins = [];
+    notifyPinListeners();
+  }
+  function sendPreviewPins(onCapture) {
+    if (__pinState.pins.length === 0) return;
+    const zh = getLang() === "zh";
+    const lines = __pinState.pins.map((p, i) => (i + 1) + ". Pin #" + (i + 1) + " (" + p.xPct.toFixed(0) + "%, " + p.yPct.toFixed(0) + "%): " + (p.note?.trim() || (zh ? "请优化此处视觉/布局" : "Inspect and refine this spot")));
+    const header = zh ? "[内置预览图钉批注]" : "[Preview Pin Annotations]";
+    const payload = header + "\\n" + lines.join("\\n");
+    if (typeof onCapture === "function") { try { onCapture(false); } catch {} }
+    const ed = findComposerEditor();
+    if (ed) {
+      ed.focus();
+      const textToInsert = ((ed.value ?? ed.textContent)?.trim() ? "\\n\\n" : "") + payload;
+      let inserted = false;
+      if (ed.tagName === "TEXTAREA" || ed.tagName === "INPUT") {
+        try {
+          const proto = ed.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+          const nextVal = (ed.value || "") + textToInsert;
+          if (setter) setter.call(ed, nextVal);
+          else ed.value = nextVal;
+          ed.dispatchEvent(new Event("input", { bubbles: true }));
+          inserted = true;
+        } catch {}
+      } else {
+        const beforeText = ed.textContent || "";
+        try {
+          const dt = new DataTransfer();
+          dt.setData("text/plain", textToInsert);
+          ed.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+          if ((ed.textContent || "").length > beforeText.length) inserted = true;
+        } catch {}
+        if (!inserted) {
+          try {
+            ed.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: textToInsert, bubbles: true, cancelable: true }));
+            if ((ed.textContent || "").length > beforeText.length) inserted = true;
+          } catch {}
+        }
+        if (!inserted) {
+          try { inserted = Boolean(document.execCommand("insertText", false, textToInsert)); } catch {}
+        }
+      }
+      if (!inserted && navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(payload).catch(() => {});
+      }
+    } else if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(payload).catch(() => {});
+    }
+    clearPinOverlay();
+  }
+  function subscribePreviewPins(fn) {
+    __pinState.listeners.add(fn);
+    fn({ active: __pinState.active, count: __pinState.pins.length });
+    return () => __pinState.listeners.delete(fn);
+  }
+
+  // ---- MIT Restrained Telemetry Engine (ported from nanami-0713/t3code for official v0.1.11+) ----
+  function __parseTs(v) {
+    if (v == null) return null;
+    if (typeof v === "number") return Number.isFinite(v) ? v : null;
+    if (typeof v === "string") {
+      const ms = Date.parse(v);
+      return Number.isFinite(ms) ? ms : null;
+    }
+    if (v instanceof Date) {
+      const ms = v.getTime();
+      return Number.isFinite(ms) ? ms : null;
+    }
+    if (typeof v === "object") {
+      if (Number.isFinite(v.epochMilliseconds)) return v.epochMilliseconds;
+      if (Number.isFinite(v.epochMillis)) return v.epochMillis;
+      if (typeof v.toJSON === "function") {
+        const j = v.toJSON();
+        if (typeof j === "string") {
+          const ms = Date.parse(j);
+          if (Number.isFinite(ms)) return ms;
+        }
+      }
+      if (typeof v.toISOString === "function") {
+        const ms = Date.parse(v.toISOString());
+        return Number.isFinite(ms) ? ms : null;
+      }
+    }
+    return null;
+  }
+  function __nonNegNum(v) {
+    return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null;
+  }
+  function __unionIntervalsMs(intervals) {
+    const valid = intervals
+      .filter((x) => Number.isFinite(x.start) && Number.isFinite(x.end) && x.end > x.start)
+      .sort((a, b) => a.start - b.start);
+    if (valid.length === 0) return 0;
+    let total = 0, s = valid[0].start, e = valid[0].end;
+    for (let i = 1; i < valid.length; i += 1) {
+      const cur = valid[i];
+      if (cur.start <= e) { if (cur.end > e) e = cur.end; }
+      else { total += e - s; s = cur.start; e = cur.end; }
+    }
+    return total + (e - s);
+  }
+  function __readTurnUsage(pt) {
+    const t = pt?.turnTokenUsage;
+    const n = pt?.tokenUsage;
+    return {
+      inputTokens: __nonNegNum(t?.inputTokens) ?? __nonNegNum(n?.inputTokens),
+      cachedInputTokens: __nonNegNum(t?.cachedInputTokens) ?? __nonNegNum(n?.cachedInputTokens),
+      cacheCreationTokens: __nonNegNum(t?.cacheCreationTokens) ?? __nonNegNum(n?.cacheCreationTokens),
+      outputTokens: __nonNegNum(t?.outputTokens) ?? __nonNegNum(n?.outputTokens),
+      reasoningTokens: __nonNegNum(t?.reasoningTokens) ?? __nonNegNum(n?.reasoningOutputTokens),
+      usageStatus: t?.usageStatus ?? (n === void 0 ? null : "complete")
+    };
+  }
+  function __calcTurnMetrics(inp) {
+    const MIN_GEN_MS = 100, MAX_TTFT_MS = 3600000;
+    let firstGen = null, firstOther = null, firstAns = null;
+    const genSpans = [], toolSpans = [];
+    for (const it of inp.items || []) {
+      const tp = it?.type;
+      if (tp === "user_message" || tp === "notification" || tp === "system_notice" || tp === "handoff" || tp === "fork" || tp === "checkpoint" || tp === "compaction") continue;
+      const st = __parseTs(it.startedAt);
+      const en = __parseTs(it.completedAt);
+      if (tp === "reasoning" || tp === "assistant_message") {
+        if (st !== null && (firstGen === null || st < firstGen)) firstGen = st;
+        if (tp === "assistant_message" && st !== null && (firstAns === null || st < firstAns)) firstAns = st;
+        if (st !== null && en !== null && en > st) genSpans.push({ start: st, end: en });
+      } else {
+        if (st !== null && (firstOther === null || st < firstOther)) firstOther = st;
+        if (st !== null && en !== null && en > st) toolSpans.push({ start: st, end: en });
+      }
+    }
+    const firstAct = firstGen ?? firstOther;
+    const rawTtft = inp.startMs !== null && firstAct !== null ? Math.max(0, firstAct - inp.startMs) : null;
+    const ttftMs = rawTtft !== null && rawTtft <= MAX_TTFT_MS ? rawTtft : null;
+    const rawAns = inp.startMs !== null && firstAns !== null ? Math.max(0, firstAns - inp.startMs) : null;
+    const firstAnswerMs = rawAns !== null && rawAns <= MAX_TTFT_MS && (ttftMs === null || Math.abs(rawAns - ttftMs) >= 250) ? rawAns : null;
+    const totalDurationMs = inp.startMs !== null && inp.endMs !== null && inp.endMs > inp.startMs ? inp.endMs - inp.startMs : null;
+    const genMsSum = __unionIntervalsMs(genSpans);
+    const generationDurationMs = genMsSum > 0 ? genMsSum : null;
+    const toolMsSum = __unionIntervalsMs(toolSpans);
+    const toolDurationMs = toolMsSum > 0 ? toolMsSum : null;
+    const denom = generationDurationMs !== null && generationDurationMs >= MIN_GEN_MS ? generationDurationMs : totalDurationMs;
+    const calcTps = (toks, ms) => (toks === null || toks <= 0 || ms === null || ms < MIN_GEN_MS ? null : toks / (ms / 1000));
+    const generationTps = calcTps(inp.outputTokens, denom);
+    const endToEndTps = calcTps(inp.outputTokens, totalDurationMs);
+    const cacheHitPercent = inp.inputTokens !== null && inp.inputTokens > 0 && inp.cachedInputTokens !== null
+      ? Math.min(100, (inp.cachedInputTokens / inp.inputTokens) * 100)
+      : null;
+    return {
+      providerTurnId: inp.providerTurnId,
+      runId: inp.runId,
+      status: inp.status,
+      ttftMs,
+      firstAnswerMs,
+      generationDurationMs,
+      toolDurationMs,
+      totalDurationMs,
+      inputTokens: inp.inputTokens,
+      cachedInputTokens: inp.cachedInputTokens,
+      cacheCreationTokens: inp.cacheCreationTokens,
+      cacheHitPercent,
+      outputTokens: inp.outputTokens,
+      reasoningTokens: inp.reasoningTokens,
+      generationTps,
+      endToEndTps,
+      usageStatus: inp.usageStatus
+    };
+  }
+  function computeThreadTelemetry(detail) {
+    const byProviderTurnId = new Map();
+    const byRunId = new Map();
+    const empty = {
+      byProviderTurnId,
+      byRunId,
+      latest: null,
+      latestWithCache: null,
+      sessionCacheHitPercent: null,
+      sessionCacheTurnCount: 0,
+      turnCount: 0,
+      toolCallCount: 0,
+      skillCount: 0
+    };
+    if (!detail || !Array.isArray(detail.providerTurns) || detail.providerTurns.length === 0) {
+      if (detail && Array.isArray(detail.runs)) empty.turnCount = detail.runs.length;
+      return empty;
+    }
+    const runsById = new Map((detail.runs || []).map((r) => [r.id, r]));
+    const attemptsById = new Map((detail.attempts || []).map((a) => [a.id, a]));
+    const itemsByPt = new Map();
+    const itemsByRun = new Map();
+    let toolCallCount = 0, skillCount = 0;
+    for (const it of detail.turnItems || []) {
+      if (it.providerTurnId != null) {
+        let arr = itemsByPt.get(it.providerTurnId);
+        if (!arr) { arr = []; itemsByPt.set(it.providerTurnId, arr); }
+        arr.push(it);
+      }
+      if (it.runId != null) {
+        let arr = itemsByRun.get(it.runId);
+        if (!arr) { arr = []; itemsByRun.set(it.runId, arr); }
+        arr.push(it);
+      }
+      const tp = String(it?.type || "");
+      if (tp === "tool_call" || tp === "command_execution" || tp === "mcp_tool_call" || tp === "file_change" || tp === "web_search" || tp === "subagent") toolCallCount += 1;
+      else if (tp === "skill" || tp === "skill_invocation") skillCount += 1;
+    }
+    const ptsByRun = new Map();
+    let latest = null, latestTs = -1, latestWithCache = null, latestCacheTs = -1;
+    let totalIn = 0, totalCached = 0, cacheTurns = 0;
+    for (const pt of detail.providerTurns) {
+      const att = pt.runAttemptId == null ? void 0 : attemptsById.get(pt.runAttemptId);
+      const run = att === void 0 ? void 0 : runsById.get(att.runId);
+      const runId = run?.id ?? att?.runId ?? null;
+      const startMs = __parseTs(pt.startedAt) ?? __parseTs(att?.startedAt) ?? __parseTs(run?.startedAt) ?? __parseTs(run?.requestedAt);
+      const endMs = __parseTs(pt.completedAt) ?? __parseTs(att?.completedAt);
+      const u = __readTurnUsage(pt);
+      const m = __calcTurnMetrics({
+        providerTurnId: pt.id,
+        runId,
+        status: pt.status,
+        startMs,
+        endMs,
+        items: itemsByPt.get(pt.id) || [],
+        ...u
+      });
+      byProviderTurnId.set(pt.id, m);
+      const ts = endMs ?? startMs ?? 0;
+      if (ts >= latestTs) { latestTs = ts; latest = m; }
+      if (m.cacheHitPercent !== null && m.inputTokens !== null && m.inputTokens > 0) {
+        totalIn += m.inputTokens;
+        totalCached += m.cachedInputTokens ?? 0;
+        cacheTurns += 1;
+        if (ts >= latestCacheTs) { latestCacheTs = ts; latestWithCache = m; }
+      }
+      if (runId !== null) {
+        let arr = ptsByRun.get(runId);
+        if (!arr) { arr = []; ptsByRun.set(runId, arr); }
+        arr.push(pt);
+      }
+    }
+    for (const [runId, pts] of ptsByRun) {
+      if (pts.length === 1) {
+        const m = byProviderTurnId.get(pts[0].id);
+        if (m) byRunId.set(runId, m);
+        continue;
+      }
+      const sorted = [...pts].sort((a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0));
+      const first = sorted[0], last = sorted[sorted.length - 1];
+      const run = runsById.get(runId);
+      const startMs = __parseTs(first.startedAt) ?? __parseTs(first.runAttemptId == null ? void 0 : attemptsById.get(first.runAttemptId)?.startedAt) ?? __parseTs(run?.startedAt) ?? __parseTs(run?.requestedAt);
+      const endMs = __parseTs(last.completedAt) ?? __parseTs(run?.completedAt);
+      let inT = null, cInT = null, cCrT = null, outT = null, rT = null, st = null;
+      for (const p of sorted) {
+        const u = __readTurnUsage(p);
+        if (u.inputTokens !== null) inT = (inT ?? 0) + u.inputTokens;
+        if (u.cachedInputTokens !== null) cInT = (cInT ?? 0) + u.cachedInputTokens;
+        if (u.cacheCreationTokens !== null) cCrT = (cCrT ?? 0) + u.cacheCreationTokens;
+        if (u.outputTokens !== null) outT = (outT ?? 0) + u.outputTokens;
+        if (u.reasoningTokens !== null) rT = (rT ?? 0) + u.reasoningTokens;
+        if (u.usageStatus === "complete") st ??= "complete";
+        else if (u.usageStatus === "partial") st = "partial";
+        else if (u.usageStatus === "unavailable" && st === null) st = "unavailable";
+      }
+      byRunId.set(runId, __calcTurnMetrics({
+        providerTurnId: last.id,
+        runId,
+        status: last.status,
+        startMs,
+        endMs,
+        items: itemsByRun.get(runId) || [],
+        inputTokens: inT,
+        cachedInputTokens: cInT,
+        cacheCreationTokens: cCrT,
+        outputTokens: outT,
+        reasoningTokens: rT,
+        usageStatus: st
+      }));
+    }
+    return {
+      byProviderTurnId,
+      byRunId,
+      latest,
+      latestWithCache,
+      sessionCacheHitPercent: totalIn > 0 ? Math.min(100, (totalCached / totalIn) * 100) : null,
+      sessionCacheTurnCount: cacheTurns,
+      turnCount: Array.isArray(detail.runs) && detail.runs.length > 0 ? detail.runs.length : detail.providerTurns.length,
+      toolCallCount,
+      skillCount
+    };
+  }
+  const __telemetryStore = new Map();
+  const __telemetrySourceCache = new WeakMap();
+  const __telemetryListeners = new Set();
+  function __threadRefKey(refOrEnv, maybeId) {
+    if (!refOrEnv) return "";
+    if (typeof refOrEnv === "string") return maybeId ? refOrEnv + "::" + maybeId : refOrEnv;
+    if (refOrEnv.environmentId && refOrEnv.threadId) return refOrEnv.environmentId + "::" + refOrEnv.threadId;
+    return "";
+  }
+  function publishThreadTelemetry(threadRef, detail) {
+    const key = __threadRefKey(threadRef);
+    if (!key || !detail) return null;
+    let snap = __telemetrySourceCache.get(detail);
+    if (!snap) {
+      snap = computeThreadTelemetry(detail);
+      __telemetrySourceCache.set(detail, snap);
+    }
+    const prev = __telemetryStore.get(key);
+    if (prev !== snap) {
+      __telemetryStore.set(key, snap);
+      if (__telemetryStore.size > 40) {
+        const firstKey = __telemetryStore.keys().next().value;
+        if (firstKey) __telemetryStore.delete(firstKey);
+      }
+      queueMicrotask(() => {
+        for (const fn of __telemetryListeners) { try { fn(key); } catch {} }
+      });
+    }
+    return snap;
+  }
+  function getThreadTelemetry(refOrEnv, maybeId) {
+    const key = __threadRefKey(refOrEnv, maybeId);
+    return key ? (__telemetryStore.get(key) || null) : null;
+  }
+  function getTurnTelemetry(refOrEnv, providerTurnId, runId) {
+    const snap = getThreadTelemetry(refOrEnv);
+    if (!snap) return null;
+    if (providerTurnId && snap.byProviderTurnId.has(providerTurnId)) return snap.byProviderTurnId.get(providerTurnId);
+    if (runId && snap.byRunId.has(runId)) return snap.byRunId.get(runId);
+    return null;
+  }
+  function subscribeTelemetry(fn) {
+    __telemetryListeners.add(fn);
+    return () => __telemetryListeners.delete(fn);
+  }
+  const __composerLiveStore = new Map();
+  const __composerLiveListeners = new Set();
+  function publishComposerLive(threadRef, state) {
+    const key = __threadRefKey(threadRef);
+    if (!key || !state) return;
+    const prev = __composerLiveStore.get(key);
+    if (
+      prev &&
+      prev.threadDetail === state.threadDetail &&
+      prev.contextWindow === state.contextWindow &&
+      prev.providers === state.providers &&
+      prev.providerInstanceId === state.providerInstanceId &&
+      prev.activeModel === state.activeModel
+    ) {
+      return;
+    }
+    __composerLiveStore.set(key, state);
+    if (__composerLiveStore.size > 40) {
+      const firstKey = __composerLiveStore.keys().next().value;
+      if (firstKey) __composerLiveStore.delete(firstKey);
+    }
+    if (state.threadDetail) {
+      publishThreadTelemetry(threadRef, state.threadDetail);
+    }
+    queueMicrotask(() => {
+      for (const fn of __composerLiveListeners) { try { fn(key); } catch {} }
+    });
+  }
+  function getComposerLive(threadRef) {
+    const key = __threadRefKey(threadRef);
+    return key ? (__composerLiveStore.get(key) || null) : null;
+  }
+  function subscribeComposerLive(fn) {
+    if (typeof fn !== "function") return () => {};
+    __composerLiveListeners.add(fn);
+    return () => __composerLiveListeners.delete(fn);
+  }
+  function fmtDurationMs(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    if (ms < 1000) return Math.round(ms) + "ms";
+    const s = ms / 1000;
+    if (s < 9.95) return s.toFixed(1) + "s";
+    const totalS = Math.round(s);
+    if (totalS < 60) return totalS + "s";
+    const m = Math.floor(totalS / 60);
+    const remS = totalS % 60;
+    return remS > 0 ? m + "m " + remS + "s" : m + "m";
+  }
+  function fmtTps(tps, compact) {
+    if (!Number.isFinite(tps) || tps <= 0) return "";
+    const n = tps >= 10 ? Math.round(tps) : tps.toFixed(1);
+    return n + (compact ? " t/s" : " tok/s");
+  }
+  function fmtCompactTok(n, lower) {
+    if (!Number.isFinite(n) || n < 0) return null;
+    if (n >= 1e6) return Number((n / 1e6).toFixed(n >= 1e7 ? 1 : 2)) + (lower ? "m" : "M");
+    if (n >= 1e3) return Number((n / 1e3).toFixed(n >= 1e5 ? 0 : 1)) + (lower ? "k" : "K");
+    return String(Math.round(n));
+  }
+  function computeContextSplit(usage, telSnap) {
+    const maxTok = usage?.maxTokens > 0 ? usage.maxTokens : null;
+    const usedTok = Number.isFinite(usage?.usedTokens) ? Math.max(0, usage.usedTokens) : 0;
+    const usedPct = maxTok
+      ? Math.min(100, Math.round((usedTok / maxTok) * 100))
+      : (Number.isFinite(usage?.usedPercentage) ? Math.round(usage.usedPercentage) : null);
+    const lt = telSnap?.latestWithCache || telSnap?.latest || null;
+    let cachedTok = 0;
+    if (Number.isFinite(lt?.cachedInputTokens) && lt.cachedInputTokens > 0 && usedTok > 0) {
+      if (lt.cachedInputTokens >= usedTok && Number.isFinite(lt.inputTokens) && lt.inputTokens > lt.cachedInputTokens) {
+        cachedTok = Math.min(usedTok, Math.round(usedTok * (lt.cachedInputTokens / lt.inputTokens)));
+      } else {
+        cachedTok = Math.min(usedTok, lt.cachedInputTokens);
+      }
+    } else if (Number.isFinite(usage?.cachedInputTokens) && usage.cachedInputTokens > 0 && usedTok > 0) {
+      cachedTok = Math.min(usedTok, usage.cachedInputTokens);
+    }
+    const uncachedTok = Math.max(0, usedTok - cachedTok);
+    const bufTok = maxTok && Number.isFinite(usage?.autoCompactThreshold) && usage.autoCompactThreshold > 0 && usage.autoCompactThreshold < maxTok
+      ? Math.max(0, maxTok - usage.autoCompactThreshold)
+      : 0;
+    const freeTok = maxTok ? Math.max(0, maxTok - usedTok - bufTok) : null;
+    const pct = (v) => (maxTok && maxTok > 0 ? Math.max(0, Math.min(100, (v / maxTok) * 100)) : 0);
+    const fmtPct = (v) => {
+      if (!maxTok || maxTok <= 0) return "";
+      const p = pct(v);
+      return v > 0 && p < 1 ? "<1%" : Math.round(p) + "%";
+    };
+    return { maxTok, usedTok, usedPct, lt, cachedTok, uncachedTok, bufTok, freeTok, pct, fmtPct };
+  }
+  function splitProviderWindows(prov, activeModel, maxInline = 2) {
+    const ul = prov?.usageLimits;
+    const all = (ul && !ul.unavailable && Array.isArray(ul.windows))
+      ? ul.windows.filter((w) => w && w.id !== "custom_api" && Number.isFinite(w.usedPercent))
+      : [];
+    if (all.length === 0) return { inline: [], sibling: [], all: [], overflowCount: 0 };
+    const drv = String(prov?.driver || prov?.driverKind || "").toLowerCase();
+    const bareModel = String(activeModel || "").split("/").pop().toLowerCase();
+    const kindOrder = { session: 0, weekly: 1, monthly: 2, other: 3 };
+    const matchesModel = (w) => {
+      if (!bareModel) return true;
+      if (Array.isArray(w.modelIds) && w.modelIds.length > 0) {
+        return w.modelIds.some((m) => String(m).toLowerCase() === bareModel || bareModel.includes(String(m).toLowerCase()));
+      }
+      if (drv === "antigravity") {
+        const mFam = bareModel.match(/^(gemini|claude|gpt)-/)?.[1];
+        const wFam = String(w.id || "").toLowerCase().match(/^(gemini|claude|gpt|3p)-/)?.[1];
+        if (mFam && wFam) return wFam === mFam || (wFam === "3p" && (mFam === "claude" || mFam === "gpt"));
+      }
+      if (drv === "cursor") {
+        const isAuto = /^(auto|default|grok|composer)/.test(bareModel);
+        if (w.id === "autoPercentUsed") return isAuto;
+        if (w.id === "apiPercentUsed") return !isAuto;
+      }
+      return true;
+    };
+    const modelPriority = (w) => {
+      if (drv !== "antigravity" || !bareModel) return 0;
+      const wid = String(w.id || "").toLowerCase();
+      if ((bareModel.includes("argon") && wid.startsWith("gemini-argon-")) || (bareModel.includes("carbon") && wid.startsWith("gemini-carbon-"))) return -1;
+      return 0;
+    };
+    const matched = all.filter(matchesModel);
+    const pool = (matched.length > 0 ? matched : all).slice().sort((a, b) => {
+      const kd = (kindOrder[a.kind] ?? 3) - (kindOrder[b.kind] ?? 3);
+      if (kd !== 0) return kd;
+      const pd = modelPriority(a) - modelPriority(b);
+      if (pd !== 0) return pd;
+      return (100 - a.usedPercent) - (100 - b.usedPercent);
+    });
+    const inline = [];
+    const seenKinds = new Set();
+    for (const w of pool) {
+      if (inline.length >= maxInline) break;
+      if (!seenKinds.has(w.kind)) { inline.push(w); seenKinds.add(w.kind); }
+    }
+    for (const w of pool) {
+      if (inline.length >= maxInline) break;
+      if (!inline.some((x) => x.id === w.id)) inline.push(w);
+    }
+    const inlineIds = new Set(inline.map((w) => w.id));
+    const sibling = all.filter((w) => !inlineIds.has(w.id));
+    return { inline, sibling, all, overflowCount: sibling.length };
+  }
+  function computeWindowGauge(win, nowInput) {
+    const now = Number.isFinite(nowInput) ? nowInput : Date.now();
+    const used = Math.max(0, Math.min(100, Number.isFinite(win?.usedPercent) ? win.usedPercent : 0));
+    const remaining = Math.round(100 - used);
+    const resetsAtMs = win?.resetsAt ? Date.parse(win.resetsAt) : NaN;
+    const resetsInMs = Number.isFinite(resetsAtMs) ? Math.max(0, resetsAtMs - now) : null;
+    const durMs = inferWindowDurationMs({
+      windowDurationMs: Number.isFinite(win?.windowDurationMins) ? win.windowDurationMins * 60000 : win?.windowDurationMs,
+      kind: win?.kind,
+      label: win?.label
+    }, resetsInMs ?? NaN);
+    let timeRemaining = null, pace = null, headroomDelta = null;
+    if (resetsInMs !== null && durMs > 0 && durMs >= resetsInMs) {
+      timeRemaining = Math.max(0, Math.min(100, Math.round((resetsInMs / durMs) * 100)));
+      const elapsedPct = 100 - timeRemaining;
+      headroomDelta = remaining - timeRemaining;
+      const diff = used - elapsedPct;
+      pace = diff > 5 ? "ahead" : diff < -5 ? "under" : "on";
+    }
+    const tone = remaining <= 10 ? "danger" : remaining <= 20 ? "warn" : "ok";
+    const paceTone = pace === "ahead" || (headroomDelta !== null && headroomDelta <= -10)
+      ? "fast"
+      : pace === "under" || (headroomDelta !== null && headroomDelta >= 8)
+      ? "good"
+      : "neutral";
+    const shortTag = (() => {
+      const lbl = String(win?.label || win?.kind || win?.id || "");
+      if (/5[- ]?hour|5h|session|会话/i.test(lbl)) return "5h";
+      if (/7[- ]?day|7d|weekly|每周/i.test(lbl)) return "7d";
+      if (/month|每月|月度/i.test(lbl)) return "30d";
+      return translateWindowLabel(lbl).slice(0, 8);
+    })();
+    return { used: Math.round(used), remaining, resetsInMs, timeRemaining, pace, headroomDelta, tone, paceTone, shortTag };
+  }
+  function formatProbeFailure(unavailable, zhInput) {
+    const zh = typeof zhInput === "boolean" ? zhInput : getLang() === "zh";
+    const raw = String(unavailable?.message || "").trim();
+    const m = raw.match(/^\\[agy-quota:([a-z0-9-]+)\\]\\s*(.*)$/i);
+    const stage = m ? m[1].toLowerCase() : "";
+    const detail = raw || (zh ? "无法读取配额限制" : "Could not read limits");
+    const map = {
+      "no-profile-dir": zh ? ["缺目录", "缺少 profileDirectory"] : ["no-dir", "Missing profile directory"],
+      "no-refresh-token": zh ? ["缺令牌", "未找到 OAuth refresh_token"] : ["no-token", "No OAuth refresh_token"],
+      "no-oauth-client": zh ? ["缺Client", "未提取到 OAuth Client 凭证"] : ["no-client", "Missing OAuth client credentials"],
+      "oauth-token-network": zh ? ["OAuth超时", "OAuth 刷新网络失败（检查代理/网络）"] : ["oauth-net", "OAuth token network error"],
+      "oauth-token-http": zh ? ["OAuth失败", "OAuth Token 刷新失败"] : ["oauth-err", "OAuth token refresh failed"],
+      "cloudcode-api-error": zh ? ["接口失败", "Google Cloud Code 接口失败"] : ["api-err", "Cloud Code API failed"],
+      "empty-models": zh ? ["空模型", "Google 返回模型列表为空"] : ["empty", "Google returned 0 models"],
+      "no-quota-info": zh ? ["无quotaInfo", "Google 返回不含 quotaInfo"] : ["no-quota", "No quotaInfo in models"],
+      "missing-quota-fields": zh ? ["缺配额字段", "Google 返回缺少 remainingFraction"] : ["no-fields", "Missing remainingFraction"],
+      "unmatched-model-slugs": zh ? ["未匹配模型", "模型名未匹配配额池"] : ["unmatched", "Unmatched quota model slugs"],
+      "unexpected-error": zh ? ["查询异常", "配额查询异常"] : ["err", "Quota query error"],
+    };
+    const hit = map[stage];
+    return {
+      stage: stage || "probe-failed",
+      shortTag: hit ? hit[0] : (zh ? "读取失败" : "failed"),
+      title: hit ? hit[1] : (zh ? "配额查询失败" : "Quota probe failed"),
+      detail,
+    };
+  }
+  function openFxRatePopover(anchorEl) {
+    const id = "__t3_fx_rate_pop";
+    if (__activePopover.id === id && __activePopover.el && document.body.contains(__activePopover.el)) {
+      closeActivePopover();
+      return;
+    }
+    closeActivePopover();
+    const zh = getLang() === "zh";
+    const pop = __el("div", { className: "t3-topbar-pop", style: "width:248px;", attrs: { "data-quota-ui-managed": "true" } });
+    pop.appendChild(
+      __el(
+        "div",
+        { className: "t3-topbar-pop-head" },
+        __el("span", { className: "t3-topbar-pop-title", text: zh ? "自定义美元/人民币汇率" : "Custom USD/CNY Rate" }),
+        __el("span", { className: "t3-topbar-pop-tag", text: "1 USD" })
+      )
+    );
+    const input = document.createElement("input");
+    input.type = "number";
+    input.step = "0.01";
+    input.min = "0.01";
+    input.max = "1000";
+    input.value = String(getRate());
+    input.style.cssText = "width:100%;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--v9-hair);background:var(--background);color:var(--foreground);font-size:12.5px;font-family:var(--font-mono);outline:none;margin-bottom:8px;";
+    const errEl = __el("div", { style: "display:none;font-size:11px;color:#ef4444;margin:-4px 0 8px;" });
+    const commitRate = () => {
+      const n = Number(input.value);
+      if (!Number.isFinite(n) || n < 0.01 || n > 1000) {
+        errEl.style.display = "block";
+        errEl.textContent = zh ? "请输入 0.01 ~ 1000 之间的有效数字" : "Enter a valid rate (0.01 – 1000)";
+        return;
+      }
+      api.setRate(Number(n.toFixed(4)));
+      closeActivePopover();
+    };
+    input.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") { ev.preventDefault(); commitRate(); }
+      else if (ev.key === "Escape") { ev.preventDefault(); closeActivePopover(); }
+    });
+    const resetBtn = __el("button", { className: "t3-pin-bar-btn", text: zh ? "恢复 " + DEFAULT_RATE : "Reset " + DEFAULT_RATE, attrs: { type: "button" } });
+    resetBtn.onclick = () => { api.resetRate(); closeActivePopover(); };
+    const saveBtn = __el("button", { className: "t3-pin-bar-btn send", text: zh ? "保存" : "Save", attrs: { type: "button" } });
+    saveBtn.onclick = commitRate;
+    const foot = __el("div", { style: "display:flex;justify-content:space-between;gap:6px;" }, resetBtn, saveBtn);
+    pop.appendChild(input);
+    pop.appendChild(errEl);
+    pop.appendChild(foot);
+    document.body.appendChild(pop);
+    __placePopover(pop, anchorEl, "auto");
+    setTimeout(() => { input.focus(); input.select(); }, 10);
+    const onDown = (ev) => { if (!pop.contains(ev.target) && !(anchorEl && anchorEl.contains(ev.target))) closeActivePopover(); };
+    const onKey = (ev) => { if (ev.key === "Escape") closeActivePopover(); };
+    setTimeout(() => {
+      document.addEventListener("pointerdown", onDown, true);
+      document.addEventListener("keydown", onKey, true);
+    }, 0);
+    __activePopover = {
+      id,
+      el: pop,
+      cleanup: () => {
+        document.removeEventListener("pointerdown", onDown, true);
+        document.removeEventListener("keydown", onKey, true);
+      }
+    };
+  }
+
+  const __minListeners = new Set();
+  let __minTimer = null;
+  function subscribeMinute(listener) {
+    if (typeof listener !== "function") return () => {};
+    __minListeners.add(listener);
+    if (!__minTimer) {
+      __minTimer = setInterval(() => {
+        const ts = Date.now();
+        for (const fn of __minListeners) { try { fn(ts); } catch {} }
+      }, 60000);
+    }
+    return () => {
+      __minListeners.delete(listener);
+      if (__minListeners.size === 0 && __minTimer) {
+        clearInterval(__minTimer);
+        __minTimer = null;
+      }
+    };
+  }
+
+  // ---- One-Click Context Compact + Real 1-Click Permission Mode Switcher ----
+  let __compactState = { fn: null, disabled: false, busy: false };
+  const __compactListeners = new Set();
+  function emitCompactChange() {
+    for (const fn of __compactListeners) { try { fn(__compactState); } catch {} }
+  }
+  function setCompactHandler(fn, disabled) {
+    const nextFn = typeof fn === "function" ? fn : null;
+    const nextDisabled = Boolean(disabled);
+    if (__compactState.fn === nextFn && __compactState.disabled === nextDisabled) return;
+    __compactState = { fn: nextFn, disabled: nextDisabled, busy: __compactState.busy };
+    emitCompactChange();
+  }
+  function getCompactState() {
+    const hasEditor = Boolean(findComposerEditor());
+    return {
+      available: Boolean(__compactState.fn || hasEditor),
+      disabled: Boolean(__compactState.disabled || __compactState.busy)
+    };
+  }
+  function subscribeCompact(listener) {
+    if (typeof listener !== "function") return () => {};
+    __compactListeners.add(listener);
+    return () => __compactListeners.delete(listener);
+  }
+  function insertComposerText(ed, text, replaceAll) {
+    ed.focus();
+    if (ed.tagName === "TEXTAREA" || ed.tagName === "INPUT") {
+      try {
+        const proto = ed.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+        const nextVal = replaceAll ? text : ((ed.value || "") + text);
+        if (setter) setter.call(ed, nextVal);
+        else ed.value = nextVal;
+        ed.dispatchEvent(new Event("input", { bubbles: true }));
+        return true;
+      } catch { return false; }
+    }
+    if (replaceAll) {
+      try {
+        const sel = window.getSelection();
+        const r = document.createRange();
+        r.selectNodeContents(ed);
+        sel?.removeAllRanges();
+        sel?.addRange(r);
+      } catch {}
+    }
+    const beforeText = ed.textContent || "";
+    try {
+      const dt = new DataTransfer();
+      dt.setData("text/plain", text);
+      ed.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      if (replaceAll ? (ed.textContent || "").includes(text.trim()) : (ed.textContent || "").length > beforeText.length) return true;
+    } catch {}
+    try {
+      ed.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: text, bubbles: true, cancelable: true }));
+      if (replaceAll ? (ed.textContent || "").includes(text.trim()) : (ed.textContent || "").length > beforeText.length) return true;
+    } catch {}
+    try { return Boolean(document.execCommand("insertText", false, text)); } catch { return false; }
+  }
+  function triggerCompact() {
+    if (__compactState.disabled || __compactState.busy) return false;
+    closeActivePopover();
+    if (typeof __compactState.fn === "function") {
+      try {
+        __compactState.busy = true;
+        emitCompactChange();
+        __compactState.fn();
+        setTimeout(() => { __compactState.busy = false; emitCompactChange(); }, 900);
+        return true;
+      } catch {
+        __compactState.busy = false;
+        emitCompactChange();
+      }
+    }
+    const ed = findComposerEditor();
+    if (!ed) return false;
+    const cur = String(ed.value ?? ed.textContent ?? "").trim();
+    if (cur.length > 0 && cur !== "/compact") {
+      ed.focus();
+      return false;
+    }
+    if (cur !== "/compact") insertComposerText(ed, "/compact", true);
+    setTimeout(() => {
+      const form = ed.closest("form[data-chat-composer-form]") || document.querySelector("form[data-chat-composer-form]");
+      const submitBtn = form?.querySelector('button[type="submit"]:not(:disabled)');
+      if (submitBtn) submitBtn.click();
+      else if (form && typeof form.requestSubmit === "function") form.requestSubmit();
+    }, 40);
+    return true;
+  }
+  function selectPermissionMode(modeId, onDone) {
+    const trig = document.querySelector("[data-composer-permissions-trigger]");
+    if (!trig) return false;
+    const matchModeItem = () => {
+      const items = Array.from(document.querySelectorAll('[data-composer-permissions] [role="menuitemradio"]'));
+      if (items.length === 0) return null;
+      const byDesc = items.find((el) => (el.getAttribute("aria-describedby") || "").endsWith("-" + modeId));
+      if (byDesc) return byDesc;
+      return items.find((el) => {
+        const lbl = ((el.getAttribute("aria-label") || el.textContent || "")).toLowerCase();
+        if (modeId === "full-access") return /full|完全/.test(lbl);
+        if (modeId === "auto-accept-edits") return /edit|编辑/.test(lbl);
+        if (modeId === "approval-required") return /supervised|ask|approval|监督|询问|审批/.test(lbl);
+        return (/\\bauto\\b|自动/.test(lbl)) && !/edit|编辑/.test(lbl);
+      }) || null;
+    };
+    const clearSwitchFlag = () => { delete document.documentElement.dataset.t3PermSwitching; };
+    const clickIfReady = () => {
+      const target = matchModeItem();
+      if (!target) return false;
+      if (target.getAttribute("aria-disabled") === "true" || target.disabled) {
+        if (document.querySelector("[data-composer-permissions]")) trig.click();
+        clearSwitchFlag();
+        return true;
+      }
+      if (target.getAttribute("aria-checked") !== "true") target.click();
+      else trig.click();
+      setTimeout(clearSwitchFlag, 60);
+      if (typeof onDone === "function") setTimeout(onDone, 40);
+      return true;
+    };
+    if (clickIfReady()) return true;
+    document.documentElement.dataset.t3PermSwitching = "1";
+    trig.click();
+    let done = false;
+    let timer = 0;
+    const finish = () => {
+      if (done) return;
+      if (clickIfReady()) {
+        done = true;
+        obs.disconnect();
+        if (timer) clearTimeout(timer);
+      }
+    };
+    const obs = new MutationObserver(() => finish());
+    obs.observe(document.body, { childList: true, subtree: true });
+    requestAnimationFrame(() => finish());
+    timer = setTimeout(() => {
+      if (!done) {
+        if (!clickIfReady() && document.querySelector("[data-composer-permissions]")) trig.click();
+        done = true;
+        obs.disconnect();
+        clearSwitchFlag();
+      }
+    }, 450);
+    return true;
+  }
+
+  const api = {
+    getLang,
+    isZh: () => getLang() === "zh",
+    setLang: (next) => {
+      const v = next === "en" ? "en" : "zh";
+      try { window.localStorage.setItem(LANG_KEY, v); } catch {}
+      try { if (typeof window.__t3NativeSetLocale === "function") window.__t3NativeSetLocale(v); } catch {}
+      emitChange();
+    },
+    toggleLang: () => {
+      api.setLang(getLang() === "zh" ? "en" : "zh");
+    },
+    getCurrency,
+    isCny: () => getCurrency() === "CNY",
+    getRate,
+    setRate: (next) => {
+      const n = Number(next);
+      if (!Number.isFinite(n) || n < 0.01 || n > 1000) return false;
+      try { window.localStorage.setItem(RATE_KEY, String(n)); } catch {}
+      emitChange();
+      return true;
+    },
+    resetRate: () => {
+      try { window.localStorage.removeItem(RATE_KEY); } catch {}
+      emitChange();
+    },
+    openFxRatePopover,
+    subscribeMinute,
+    setCompactHandler,
+    getCompactState,
+    subscribeCompact,
+    triggerCompact,
+    selectPermissionMode,
+    setCurrency: (next) => {
+      const v = next === "CNY" ? "CNY" : "USD";
+      try { window.localStorage.setItem(CURR_KEY, v); } catch {}
+      emitChange();
+    },
+    toggleCurrency: () => {
+      api.setCurrency(getCurrency() === "CNY" ? "USD" : "CNY");
+    },
+    translateWindowLabel,
+    fmtDurShort,
+    fmtDurLong,
+    computeBurnForecast,
+    getProviderQuota,
+    openCacheCleaner,
+    togglePreviewPins,
+    sendPreviewPins,
+    subscribePreviewPins,
+    computeThreadTelemetry,
+    publishThreadTelemetry,
+    getThreadTelemetry,
+    getTurnTelemetry,
+    subscribeTelemetry,
+    publishComposerLive,
+    getComposerLive,
+    subscribeComposerLive,
+    fmtDurationMs,
+    fmtTps,
+    fmtCompactTok,
+    computeContextSplit,
+    splitProviderWindows,
+    computeWindowGauge,
+    formatProbeFailure,
+    subscribe: (listener) => {
+      const onUpdate = () => listener({ lang: getLang(), currency: getCurrency(), rate: getRate() });
+      window.addEventListener("t3-quota-ui:change", onUpdate);
+      window.addEventListener("storage", onUpdate);
+      return () => {
+        window.removeEventListener("t3-quota-ui:change", onUpdate);
+        window.removeEventListener("storage", onUpdate);
+      };
+    }
+  };
+
+  window.__t3QuotaUi = api;
+  syncDataset();
+
+  // Liquid Glass optical refraction engine (adapted from rdev/liquid-glass-react & shuding/liquid-glass, MIT License)
+  function initLiquidGlass() {
+    if (typeof document === "undefined" || !document.body) return;
+    if (document.getElementById("t3-lg-svg-defs")) return;
+    try {
+      const smoothStep = (a, b, t) => {
+        const x = Math.max(0, Math.min(1, (t - a) / (b - a)));
+        return x * x * (3 - 2 * x);
+      };
+      const roundedRectSDF = (x, y, w, h, r) => {
+        const qx = Math.abs(x) - w + r;
+        const qy = Math.abs(y) - h + r;
+        return Math.min(Math.max(qx, qy), 0) + Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) - r;
+      };
+      const genShaderMap = (w, h) => {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d");
+        if (!ctx) return "";
+        const raw = new Float32Array(w * h * 2);
+        let maxScale = 0;
+        let p = 0;
+        for (let y = 0; y < h; y += 1) {
+          for (let x = 0; x < w; x += 1) {
+            const ix = x / w - 0.5;
+            const iy = y / h - 0.5;
+            const d = roundedRectSDF(ix, iy, 0.3, 0.2, 0.6);
+            const disp = smoothStep(0.8, 0, d - 0.15);
+            const sc = smoothStep(0, 1, disp);
+            const dx = (ix * sc + 0.5) * w - x;
+            const dy = (iy * sc + 0.5) * h - y;
+            maxScale = Math.max(maxScale, Math.abs(dx), Math.abs(dy));
+            raw[p++] = dx;
+            raw[p++] = dy;
+          }
+        }
+        maxScale = Math.max(maxScale, 1);
+        const img = ctx.createImageData(w, h);
+        const data = img.data;
+        p = 0;
+        for (let y = 0; y < h; y += 1) {
+          for (let x = 0; x < w; x += 1) {
+            const dx = raw[p++];
+            const dy = raw[p++];
+            const edgeFactor = Math.min(1, Math.min(x, y, w - x - 1, h - y - 1) / 2);
+            const idx = (y * w + x) * 4;
+            const rv = Math.max(0, Math.min(255, ((dx * edgeFactor) / maxScale + 0.5) * 255));
+            const gv = Math.max(0, Math.min(255, ((dy * edgeFactor) / maxScale + 0.5) * 255));
+            data[idx] = rv;
+            data[idx + 1] = gv;
+            data[idx + 2] = gv;
+            data[idx + 3] = 255;
+          }
+        }
+        ctx.putImageData(img, 0, 0);
+        return c.toDataURL();
+      };
+      const mkFilter = (id, url, scale, ab) => {
+        const gScale = (scale * (1 - ab * 0.055)).toFixed(2);
+        const bScale = (scale * (1 - ab * 0.11)).toFixed(2);
+        return (
+          '<filter id="' + id + '" x="-25%" y="-25%" width="150%" height="150%" color-interpolation-filters="sRGB">' +
+          '<feImage x="0" y="0" width="100%" height="100%" result="DM" href="' + url + '" preserveAspectRatio="none" />' +
+          '<feDisplacementMap in="SourceGraphic" in2="DM" scale="' + scale + '" xChannelSelector="R" yChannelSelector="B" result="R_DISP" />' +
+          '<feColorMatrix in="R_DISP" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="R_CH" />' +
+          '<feDisplacementMap in="SourceGraphic" in2="DM" scale="' + gScale + '" xChannelSelector="R" yChannelSelector="B" result="G_DISP" />' +
+          '<feColorMatrix in="G_DISP" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="G_CH" />' +
+          '<feDisplacementMap in="SourceGraphic" in2="DM" scale="' + bScale + '" xChannelSelector="R" yChannelSelector="B" result="B_DISP" />' +
+          '<feColorMatrix in="B_DISP" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="B_CH" />' +
+          '<feBlend in="G_CH" in2="B_CH" mode="screen" result="GB" />' +
+          '<feBlend in="R_CH" in2="GB" mode="screen" result="RGB" />' +
+          "</filter>"
+        );
+      };
+      const genEdgeBezelMap = (w, h, bezelFrac) => {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext("2d");
+        if (!ctx) return null;
+        const img = ctx.createImageData(w, h);
+        const d = img.data;
+        const minSide = Math.min(w, h);
+        const bezel = minSide * bezelFrac;
+        const r = Math.min(22, minSide * 0.20);
+        const disp = new Float32Array(w * h * 2);
+        let maxD = 0.0001;
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const px = Math.abs(x - (w - 1) / 2) - ((w - 1) / 2 - r);
+            const py = Math.abs(y - (h - 1) / 2) - ((h - 1) / 2 - r);
+            const ax = Math.max(px, 0);
+            const ay = Math.max(py, 0);
+            const distOut = Math.hypot(ax, ay) + Math.min(Math.max(px, py), 0) - r;
+            const distIn = -distOut;
+            if (distIn > 0 && distIn < bezel) {
+              const t = 1 - distIn / bezel;
+              const mag = Math.pow(Math.sin(t * Math.PI), 1.25) * (0.45 + 0.55 * t);
+              let nx = 0;
+              let ny = 0;
+              if (px > 0 && py > 0) {
+                const len = Math.hypot(px, py) || 1;
+                nx = (x < w / 2 ? -1 : 1) * (px / len);
+                ny = (y < h / 2 ? -1 : 1) * (py / len);
+              } else if (px > py) {
+                nx = x < w / 2 ? -1 : 1;
+              } else {
+                ny = y < h / 2 ? -1 : 1;
+              }
+              const idx = (y * w + x) * 2;
+              disp[idx] = nx * mag;
+              disp[idx + 1] = ny * mag;
+              const m = Math.hypot(disp[idx], disp[idx + 1]);
+              if (m > maxD) maxD = m;
+            }
+          }
+        }
+        for (let i = 0; i < w * h; i++) {
+          const dx = disp[i * 2] / maxD;
+          const dy = disp[i * 2 + 1] / maxD;
+          d[i * 4] = Math.max(0, Math.min(255, Math.round(128 + dx * 127)));
+          d[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(128 + dy * 127)));
+          d[i * 4 + 2] = 128;
+          d[i * 4 + 3] = 255;
+        }
+        ctx.putImageData(img, 0, 0);
+        return c.toDataURL();
+      };
+      const mkSidebarPrismFilter = (id, url, scale, spread) => {
+        const rScale = (scale + spread).toFixed(1);
+        const gScale = scale.toFixed(1);
+        const bScale = Math.max(1, scale - spread).toFixed(1);
+        return (
+          '<filter id="' + id + '" x="0%" y="0%" width="100%" height="100%" color-interpolation-filters="sRGB">' +
+          '<feImage x="0" y="0" width="100%" height="100%" result="DM" href="' + url + '" preserveAspectRatio="none" />' +
+          '<feDisplacementMap in="SourceGraphic" in2="DM" scale="' + rScale + '" xChannelSelector="R" yChannelSelector="G" result="R_DISP" />' +
+          '<feColorMatrix in="R_DISP" type="matrix" values="1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" result="R_CH" />' +
+          '<feDisplacementMap in="SourceGraphic" in2="DM" scale="' + gScale + '" xChannelSelector="R" yChannelSelector="G" result="G_DISP" />' +
+          '<feColorMatrix in="G_DISP" type="matrix" values="0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0" result="G_CH" />' +
+          '<feDisplacementMap in="SourceGraphic" in2="DM" scale="' + bScale + '" xChannelSelector="R" yChannelSelector="G" result="B_DISP" />' +
+          '<feColorMatrix in="B_DISP" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="B_CH" />' +
+          '<feBlend in="R_CH" in2="G_CH" mode="screen" result="RG" />' +
+          '<feBlend in="RG" in2="B_CH" mode="screen" result="RGB" />' +
+          "</filter>"
+        );
+      };
+      const popMap = genShaderMap(152, 200);
+      const capMap = genShaderMap(92, 56);
+      const sideMap = genEdgeBezelMap(110, 250, 0.14);
+      const compMap = genEdgeBezelMap(220, 84, 0.26);
+      const leftMap = genEdgeBezelMap(100, 260, 0.14);
+      if (!popMap || !capMap || !sideMap || !compMap || !leftMap) return;
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.id = "t3-lg-svg-defs";
+      svg.setAttribute("aria-hidden", "true");
+      svg.setAttribute("data-quota-ui-managed", "true");
+      svg.style.cssText = "position:fixed;top:0;left:0;width:304px;height:400px;pointer-events:none;opacity:0;z-index:-1;";
+      svg.innerHTML =
+        "<defs>" +
+        mkFilter("t3-lg-popover-dark", popMap, 82, 3.6) +
+        mkFilter("t3-lg-popover-light", popMap, 72, 3.2) +
+        mkFilter("t3-lg-thumb", capMap, 46, 3.6) +
+        mkFilter("t3-lg-pill", capMap, 34, 2.8) +
+        mkSidebarPrismFilter("t3-lg-sidebar-light", sideMap, 30, 2.8) +
+        mkSidebarPrismFilter("t3-lg-sidebar-dark", sideMap, 34, 3.2) +
+        mkSidebarPrismFilter("t3-lg-composer-light", compMap, 34, 3.0) +
+        mkSidebarPrismFilter("t3-lg-composer-dark", compMap, 38, 3.4) +
+        mkSidebarPrismFilter("t3-lg-left-light", leftMap, 30, 2.8) +
+        mkSidebarPrismFilter("t3-lg-left-dark", leftMap, 34, 3.2) +
+        "</defs>";
+      document.body.appendChild(svg);
+
+      // RAF-throttled dynamic specular rim lighting for Model Picker, trigger capsule, right sidebar, composer, & left sidebar
+      let rafId = 0;
+      let lastX = 0;
+      let lastY = 0;
+      let lastTarget = null;
+      const applySpecularVars = (el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return;
+        const ox = Math.max(-50, Math.min(50, ((lastX - (r.left + r.width / 2)) / r.width) * 100));
+        const oy = Math.max(-50, Math.min(50, ((lastY - (r.top + r.height / 2)) / r.height) * 100));
+        el.style.setProperty("--t3-lg-angle", (135 + ox * 1.2).toFixed(1) + "deg");
+        el.style.setProperty("--t3-lg-stop1", Math.max(10, 33 + oy * 0.3).toFixed(1) + "%");
+        el.style.setProperty("--t3-lg-stop2", Math.min(90, 66 + oy * 0.4).toFixed(1) + "%");
+        el.style.setProperty("--t3-lg-a1", (0.28 + Math.abs(ox) * 0.008).toFixed(3));
+        el.style.setProperty("--t3-lg-a2", (0.76 + Math.abs(ox) * 0.008).toFixed(3));
+      };
+      const updateSpecular = () => {
+        rafId = 0;
+        const pop = document.querySelector('[data-slot="popover-popup"]:has([data-model-picker-content])');
+        if (pop) applySpecularVars(pop);
+        const sideCard = lastTarget && lastTarget.closest ? lastTarget.closest('[data-thread-details-card]') : null;
+        if (sideCard) applySpecularVars(sideCard);
+        const compHost = lastTarget && lastTarget.closest ? lastTarget.closest('[data-slot="composer-host"]') : null;
+        if (compHost) applySpecularVars(compHost);
+        const leftBar = lastTarget && lastTarget.closest ? lastTarget.closest('[data-slot="sidebar-inner"]') : null;
+        if (leftBar) applySpecularVars(leftBar);
+        const pill = lastTarget && lastTarget.closest
+          ? lastTarget.closest('[data-chat-provider-model-picker="true"], button:has([data-chat-provider-model-picker-label="true"]), [data-composer-model-trigger]')
+          : null;
+        if (pill) {
+          const pr = pill.getBoundingClientRect();
+          if (pr.width > 0) {
+            const pox = Math.max(-50, Math.min(50, ((lastX - (pr.left + pr.width / 2)) / pr.width) * 100));
+            pill.style.setProperty("--t3-lg-pill-angle", (135 + pox * 1.2).toFixed(1) + "deg");
+          }
+        }
+      };
+      window.addEventListener("pointermove", (ev) => {
+        lastX = ev.clientX;
+        lastY = ev.clientY;
+        lastTarget = ev.target;
+        if (!rafId) rafId = window.requestAnimationFrame(updateSpecular);
+      }, { passive: true });
+    } catch {}
+  }
+
+  window.addEventListener("DOMContentLoaded", () => {
+    initLiquidGlass();
+    const nativeMatches = () => typeof window.__t3NativeSetLocale === "function" && document.documentElement.lang === getLang();
+    if (!nativeMatches()) applyDomI18n(document.body);
+    let timer = 0;
+    const pendingRoots = new Set();
+    const STREAM_SKIP = "[data-quota-ui-managed], .chat-markdown, .composer-tiptap, [data-timeline-root], [data-thread-terminal-drawer], [data-file-explorer], pre, code";
+    const flush = () => {
+      timer = 0;
+      if (nativeMatches()) { pendingRoots.clear(); return; }
+      for (const node of pendingRoots) {
+        if (node && node.isConnected) applyDomI18n(node);
+      }
+      pendingRoots.clear();
+    };
+    const obs = new MutationObserver((records) => {
+      if (nativeMatches()) return;
+      for (let i = 0; i < records.length; i += 1) {
+        const rec = records[i];
+        const t = rec.target && rec.target.nodeType === 1 ? rec.target : rec.target?.parentElement;
+        if (t && t.closest && t.closest(STREAM_SKIP)) continue;
+        for (let j = 0; j < rec.addedNodes.length; j += 1) {
+          const n = rec.addedNodes[j];
+          if (n.nodeType === 1) {
+            if (!n.closest || !n.closest(STREAM_SKIP)) pendingRoots.add(n);
+          } else if (n.nodeType === 3 && t) {
+            pendingRoots.add(t);
+          }
+        }
+      }
+      if (pendingRoots.size > 0 && !timer) {
+        timer = setTimeout(flush, 120);
+      }
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+  });
+  if (typeof document !== "undefined" && document.readyState !== "loading") {
+    initLiquidGlass();
+  }
+})();`;
+
+  const headBlock = [
+    "<!-- T3_QUOTA_UI_START -->",
+    '<link rel="stylesheet" id="t3-quota-ui-styles" href="/assets/t3-quota-ui-v9.css" />',
+    `<script id="t3-quota-ui-i18n" src="/assets/t3-quota-ui-runtime.js" data-default-lang="${safeDefaultLang}"></script>`,
+    "<!-- T3_QUOTA_UI_END -->",
+  ].join("\n");
+
+  return { cssText, runtimeJsText, headBlock };
+}
+
+function patchUsageFormatBundle(src) {
+  if (src.includes("__t3CnyFmt")) return src;
+  let out = src;
+
+  const usdFmtMatch = out.match(
+    /([A-Za-z0-9_$]+)=new Intl\.NumberFormat\([`"']en-US[`"'],\{style:[`"']currency[`"'],currency:[`"']USD[`"'],minimumFractionDigits:2,maximumFractionDigits:2\}\)/,
+  );
+  if (!usdFmtMatch) return out;
+  const usdFmtVar = usdFmtMatch[1];
+
+  const cnyHelperPreamble = `var __t3CnyFmt=new Intl.NumberFormat("zh-CN",{style:"currency",currency:"CNY",minimumFractionDigits:2,maximumFractionDigits:2});function __t3Zh(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0}function __t3Cny(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isCny():!1}function __t3Rate(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.getRate():7.25}`;
+
+  // 1a. Dynamic USD <-> CNY currency formatter (0.1.9 single-arg direct Intl.NumberFormat)
+  const fnRe = new RegExp(
+    `function ([A-Za-z0-9_$]+)\\(([A-Za-z0-9_$]+)\\)\\{return ${usdFmtVar.replace(/\$/g, "\\$")}\\.format\\(\\2\\)\\}`,
+  );
+  if (fnRe.test(out)) {
+    out = out.replace(
+      fnRe,
+      (_, fnName, argName) =>
+        `${cnyHelperPreamble}function ${fnName}(${argName}){const __v=Number.isFinite(${argName})?${argName}:0;return __t3Cny()?__t3CnyFmt.format(__v*__t3Rate()):${usdFmtVar}.format(__v)}`,
+    );
+  } else {
+    // 1b. Dynamic USD <-> CNY currency formatter (0.1.11+ locale-aware Map-cached formatter: function c(e,t){return a(r(t),!0).format(e)})
+    const v11FnRe =
+      /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{return ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\(\3\),!0\)\.format\(\2\)\}/;
+    if (!v11FnRe.test(out)) return out;
+    out = out.replace(
+      v11FnRe,
+      (_, fnName, argName, locArg, mapFn, normFn) =>
+        `${cnyHelperPreamble}function ${fnName}(${argName},${locArg}){const __v=Number.isFinite(${argName})?${argName}:0;return __t3Cny()?__t3CnyFmt.format(__v*__t3Rate()):${mapFn}(${normFn}(${locArg}),!0).format(__v)}`,
+    );
+    // Sync 0.1.11+ locale normalizer with live [中 / EN] toggle
+    out = out.replace(
+      /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{return \2===void 0\|\|\2===[`"']en[`"']\?[`"']en-US[`"']:\2\}/,
+      (_, normFn, a) =>
+        `function ${normFn}(${a}){if(globalThis.__t3QuotaUi)return globalThis.__t3QuotaUi.isZh()?"zh-CN":"en-US";return ${a}===void 0||${a}==="en"?"en-US":${a}}`,
+    );
+  }
+
+  // 2. Malformed records notice
+  out = out.replace(
+    /`\$\{([A-Za-z0-9_$]+)\} malformed or inconsistent usage record\(s\) were skipped; usage may be incomplete\.`/g,
+    (_, nVar) =>
+      `(__t3Zh()?\`已跳过 \${${nVar}} 条格式异常或不完整的用量记录，统计可能不完整。\`: \`\${${nVar}} malformed or inconsistent usage record(s) were skipped; usage may be incomplete.\`)`,
+  );
+
+  // 3. Server/client version mismatch notice
+  out = out.replace(
+    /([A-Za-z0-9_$]+)\.direction===[`"']serverBehind[`"']\?`\$\{([A-Za-z0-9_$]+)\} runs an older server version and is excluded from totals\.`:`This client is older than the server on \$\{\2\}; its usage is excluded from totals\.`/g,
+    (_, tVar, eVar) =>
+      `(__t3Zh()?(${tVar}.direction==="serverBehind"?\`\${${eVar}} 运行的服务端版本较旧，未计入总计。\`: \`当前客户端版本低于 \${${eVar}} 服务端，其用量未计入总计。\`):(${tVar}.direction==="serverBehind"?\`\${${eVar}} runs an older server version and is excluded from totals.\`: \`This client is older than the server on \${${eVar}}; its usage is excluded from totals.\`))`,
+  );
+
+  // 4. Day label (e.g. "Nov 22" <-> "11月22日")
+  out = out.replace(
+    /`\$\{\[[`"']Jan[`"'],[`"']Feb[`"'],[`"']Mar[`"'],[`"']Apr[`"'],[`"']May[`"'],[`"']Jun[`"'],[`"']Jul[`"'],[`"']Aug[`"'],[`"']Sep[`"'],[`"']Oct[`"'],[`"']Nov[`"'],[`"']Dec[`"']\]\[([A-Za-z0-9_$]+)-1\]\?\?[`"'][`"']\} \$\{([A-Za-z0-9_$]+)\}`/g,
+    (_, mVar, dVar) =>
+      `(__t3Zh()?\`\${${mVar}}月\${${dVar}}日\`: \`\${["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][${mVar}-1]??""} \${${dVar}}\`)`,
+  );
+
+  // 5. Relative hour ("today" / "yesterday" <-> "今日" / "昨日")
+  out = out.replace(
+    /([A-Za-z0-9_$]+)===0\?`\$\{([A-Za-z0-9_$]+)\} today`:\1===1\?`\$\{\2\} yesterday`:/g,
+    (_, diffVar, hrVar) =>
+      `${diffVar}===0?(__t3Zh()?\`今日 \${${hrVar}}\`:\`\${${hrVar}} today\`):${diffVar}===1?(__t3Zh()?\`昨日 \${${hrVar}}\`:\`\${${hrVar}} yesterday\`):`,
+  );
+  out = out.replace(
+    /([A-Za-z0-9_$]+)===0\?`\$\{([A-Za-z0-9_$]+)\} today`:`\$\{\2\} yesterday`/g,
+    (_, diffVar, hrVar) =>
+      `${diffVar}===0?(__t3Zh()?\`今日 \${${hrVar}}\`:\`\${${hrVar}} today\`):(__t3Zh()?\`昨日 \${${hrVar}}\`:\`\${${hrVar}} yesterday\`)`,
+  );
+
+  // 6. Month-day-hour DateTimeFormat locale
+  out = out.replace(
+    /([A-Za-z0-9_$]+)\([`"']en-US[`"'],(\{\.\.\.[A-Za-z0-9_$]+===void 0\?\{\}:\{timeZone:[A-Za-z0-9_$]+\},month:[`"']short[`"'],day:[`"']numeric[`"'])/g,
+    (_, gFn, rest) => `${gFn}(__t3Zh()?"zh-CN":"en-US",${rest}`,
+  );
+
+  return out;
+}
+
+function patchUsageShortcutsBundle(src) {
+  if (src.includes("__t3ShortcutZh")) return src;
+  let out = src;
+
+  const pairs = [
+    [/label:(?:[A-Za-z0-9_$]+\()?[`"']Cost[`"']\)?,command:[`"']usage\.cost[`"']/, 'get label(){return __t3ShortcutZh()?"费用":"Cost"},command:"usage.cost"'],
+    [/label:(?:[A-Za-z0-9_$]+\()?[`"']Tokens[`"']\)?,command:[`"']usage\.tokens[`"']/, 'get label(){return __t3ShortcutZh()?"Token":"Tokens"},command:"usage.tokens"'],
+    [/label:(?:[A-Za-z0-9_$]+\()?[`"']Limits[`"']\)?,command:[`"']usage\.limits[`"']/, 'get label(){return __t3ShortcutZh()?"限额":"Limits"},command:"usage.limits"'],
+    [/label:(?:[A-Za-z0-9_$]+\()?[`"']Past 24h[`"']\)?,command:[`"']usage\.period\.day[`"']/, 'get label(){return __t3ShortcutZh()?"24小时":"Past 24h"},command:"usage.period.day"'],
+    [/label:(?:[A-Za-z0-9_$]+\()?[`"']7 days[`"']\)?,command:[`"']usage\.period\.week[`"']/, 'get label(){return __t3ShortcutZh()?"7天":"7 days"},command:"usage.period.week"'],
+    [/label:(?:[A-Za-z0-9_$]+\()?[`"']30 days[`"']\)?,command:[`"']usage\.period\.month[`"']/, 'get label(){return __t3ShortcutZh()?"30天":"30 days"},command:"usage.period.month"'],
+    [/label:(?:[A-Za-z0-9_$]+\()?[`"']90 days[`"']\)?,command:[`"']usage\.period\.quarter[`"']/, 'get label(){return __t3ShortcutZh()?"90天":"90 days"},command:"usage.period.quarter"'],
+  ];
+
+  let matched = false;
+  for (const [re, rep] of pairs) {
+    if (re.test(out)) {
+      out = out.replace(re, rep);
+      matched = true;
+    }
+  }
+  if (matched) {
+    out += `\nfunction __t3ShortcutZh(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0}\n`;
+  }
+  return out;
+}
+
+function patchUsageLimitsShared(src) {
+  let out = src;
+
+  // 1. Keep each enabled provider instance distinct (e.g. dual Antigravity / Claude / Codex accounts)
+  out = out.replace(
+    /[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\)\)\?\?(`?\$\{[A-Za-z0-9_$]+\}:\$\{\1\.instanceId\}`?,\{key:`?\$\{[A-Za-z0-9_$]+\}:\$\{\1\.instanceId\}`?)/g,
+    "$2",
+  );
+  out = out.replace(
+    /([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\)\)\?\?(`instance:\$\{\2\.instanceId\}`)/g,
+    "$1=$3",
+  );
+
+  // 2. Emit side-by-side per-account pools when a provider has multiple accounts (Account 1 Left, Account 2 Right)
+  if (!out.includes("splitAccount:")) {
+    out = out.replace(
+      /return\[\.\.\.([A-Za-z0-9_$]+)\]\.map\(\(\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\)(\s*=>\s*\{[\s\S]*?)return\{driver:\2,accounts:([A-Za-z0-9_$]+),windows:([A-Za-z0-9_$]+)\(\5,([A-Za-z0-9_$]+)\)\}\}\)/,
+      (_, mapVar, drvVar, listVar, bodyPrefix, accsVar, zFn, nowArg) =>
+        `return[...${mapVar}].flatMap(([${drvVar},${listVar}])${bodyPrefix}const __ordered=[...${accsVar}].sort((x,y)=>{const xp=x.key.endsWith(":"+${drvVar})&&!x.displayName?0:1,yp=y.key.endsWith(":"+${drvVar})&&!y.displayName?0:1;return xp-yp||(x.displayName??x.key).localeCompare(y.displayName??y.key,void 0,{numeric:!0})});if(__ordered.length>1)return __ordered.map((__acc,__idx)=>({poolKey:\`\${${drvVar}}:\${__acc.key}\`,driver:${drvVar},splitAccount:__acc,splitIndex:__idx+1,splitTotal:__ordered.length,accounts:[__acc],windows:${zFn}([__acc],${nowArg})}));return[{poolKey:${drvVar},driver:${drvVar},accounts:__ordered,windows:${zFn}(__ordered,${nowArg})}]})`,
+    );
+  }
+
+  if (out.includes("__t3LimSharedZh")) return out;
+
+  // 3. Localize Cursor pool metadata, reset timers, and limit notices dynamically
+  out = out.replace(
+    /\{id:[`"']totalPercentUsed[`"'],label:[`"']Overall[`"'],description:[`"']All usage on your plan this billing cycle\.[`"']\}/,
+    '{id:"totalPercentUsed",get label(){return __t3LimSharedZh()?"总配额":"Overall"},get description(){return __t3LimSharedZh()?"当前计费周期内套餐的总可用额度。":"All usage on your plan this billing cycle."}}',
+  );
+  out = out.replace(
+    /\{id:[`"']autoPercentUsed[`"'],label:[`"']Cursor Models[`"'],description:[`"']Grok, Composer, and Auto use this allowance\.[`"']\}/,
+    '{id:"autoPercentUsed",get label(){return __t3LimSharedZh()?"Cursor 模型":"Cursor Models"},get description(){return __t3LimSharedZh()?"Grok、Composer 与 Auto 模式共用此额度池。":"Grok, Composer, and Auto use this allowance."}}',
+  );
+  out = out.replace(
+    /\{id:[`"']apiPercentUsed[`"'],label:[`"']Other Models[`"'],description:[`"']Usage allowance for third-party models such as Claude, GPT, and Gemini\.[`"']\}/,
+    '{id:"apiPercentUsed",get label(){return __t3LimSharedZh()?"第三方模型":"Other Models"},get description(){return __t3LimSharedZh()?"Claude、GPT、Gemini 等第三方模型的可用额度。":"Usage allowance for third-party models such as Claude, GPT, and Gemini."}}',
+  );
+
+  // Duration formatter: 3d 5h / 2h 15m / 45m <-> 3天5小时 / 2小时15分 / 45分
+  out = out.replace(
+    /([A-Za-z0-9_$]+)>0\?`\$\{\1\}d \$\{([A-Za-z0-9_$]+)\}h`:\2>0\?`\$\{\2\}h \$\{([A-Za-z0-9_$]+)\}m`:`\$\{\3\}m`/g,
+    (_, dVar, hVar, mVar) =>
+      `(__t3LimSharedZh()?(${dVar}>0?\`\${${dVar}}天\${${hVar}}小时\`:${hVar}>0?\`\${${hVar}}小时\${${mVar}}分\`:\`\${${mVar}}分\`):(${dVar}>0?\`\${${dVar}}d \${${hVar}}h\`:${hVar}>0?\`\${${hVar}}h \${${mVar}}m\`:\`\${${mVar}}m\`))`,
+  );
+
+  // Reset countdown string: resets now / Resets momentarily / resets in X
+  out = out.replace(
+    /([A-Za-z0-9_$]+)<=([A-Za-z0-9_$]+)\?[`"']resets now[`"']:\1-\2<([A-Za-z0-9_$]+)\?[`"']Resets momentarily[`"']:`resets in \$\{([A-Za-z0-9_$]+)\(\1-\2\)\}`/g,
+    (_, endVar, nowVar, minVar, fmtFn) =>
+      `(${endVar}<=${nowVar}?(__t3LimSharedZh()?"即将重置":"resets now"):${endVar}-${nowVar}<${minVar}?(__t3LimSharedZh()?"片刻后重置":"Resets momentarily"):(__t3LimSharedZh()?\`\${${fmtFn}(${endVar}-${nowVar})}后重置\`:\`resets in \${${fmtFn}(${endVar}-${nowVar})}\`))`,
+  );
+
+  // Limit error / fallback strings
+  out = out.replace(
+    /([`"'])This account has no subscription limits\.\1/g,
+    '(__t3LimSharedZh()?"该账号无订阅配额限制。":"This account has no subscription limits.")',
+  );
+  out = out.replace(
+    /([`"'])Could not read limits\.\1/g,
+    '(__t3LimSharedZh()?"无法读取配额限制。":"Could not read limits.")',
+  );
+  out = out.replace(
+    /([`"'])No limits reported\.\1/g,
+    '(__t3LimSharedZh()?"未上报配额数据。":"No limits reported.")',
+  );
+  out = out.replace(
+    /:[`"']No reset credits banked[`"']/g,
+    ':(__t3LimSharedZh()?"暂无可用重置券":"No reset credits banked")',
+  );
+  out = out.replace(
+    /actionLabel:[`"']Use reset[`"']/g,
+    'actionLabel:(__t3LimSharedZh()?"使用重置券":"Use reset")',
+  );
+  out = out.replace(
+    /actionLabel:[`"']Use[`"']/g,
+    'actionLabel:(__t3LimSharedZh()?"使用":"Use")',
+  );
+
+  out += `\nfunction __t3LimSharedZh(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0}\n`;
+  return out;
+}
+
+function patchUsageLimitsView(src) {
+  let out = src;
+
+  // 1. Scale PoolWindowCard headline percentage from text-3xl to text-xl
+  out = out.replace(
+    /([`"'])text-3xl font-semibold text-foreground tabular-nums\1/g,
+    (_, q) => `${q}text-xl font-semibold text-foreground tabular-nums${q}`,
+  );
+
+  // 2. Compact PoolWindowCard padding & grid columns
+  out = out.replace(
+    /([`"'])(?:t3-quota-card\s+)?grid items-center gap-x-(?:6|3) gap-y-(?:3|1\.5) rounded-lg border border-border\/60 (?:p-4 md:grid-cols-\[11rem_minmax\(0,1fr\)\]|px-3 py-2 grid-cols-\[8\.5rem_minmax\(0,1fr\)\])\1/g,
+    (_, q) =>
+      `${q}t3-quota-card grid items-center gap-x-3 gap-y-1.5 rounded-lg border border-border/60 px-3 py-2 grid-cols-[8.5rem_minmax(0,1fr)]${q}`,
+  );
+
+  // 3. Upgrade PoolSection (Ee / ze) & PooledLimits (De / Be) for:
+  //    - Side-by-side per-account columns (Left: Antigravity 1, Right: Antigravity 2)
+  //    - Dense side-by-side single-card providers (Left: Cursor, Right: Grok)
+  if (!out.includes("t3-quota-col-1")) {
+    // 3a. 0.1.9 React Compiler grouped PoolSection (Ee)
+    out = out.replace(
+      /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.c\)\(\d+\),\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)\}=\2,([A-Za-z0-9_$]+);\3\[0\]===\5\.driver\?\7=\3\[1\]:\(\7=([A-Za-z0-9_$]+)\(\5\.driver\),\3\[0\]=\5\.driver,\3\[1\]=\7\);let ([A-Za-z0-9_$]+)=\7,([A-Za-z0-9_$]+);\3\[2\]===\5\.driver\?\10=\3\[3\]:\(\10=([A-Za-z0-9_$]+)\.get\(\5\.driver\)\?\.label\?\?String\(\5\.driver\),\3\[2\]=\5\.driver,\3\[3\]=\10\);let ([A-Za-z0-9_$]+)=\10,([A-Za-z0-9_$]+);if\(\3\[4\]!==\9\|\|\3\[5\]!==\12\|\|\3\[6\]!==\6\|\|\3\[7\]!==\5\)\{let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\5\),([A-Za-z0-9_$]+);\3\[9\]!==\12\|\|\3\[10\]!==\5\.driver\?\(\16=\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:\5\.driver,displayName:\12,indicatorBackground:[`"']var\(--background\)[`"'],className:[`"']size-5[`"'],iconClassName:[`"']size-4 text-foreground\/80[`"']\}\),([\s\S]*?),\13=\(0,\17\.jsxs\)\([`"']section[`"'],\{className:[`"'][^`"']*[`"'],children:\[([A-Za-z0-9_$]+),(?:\(0,\17\.jsx\)\([`"']div[`"'],\{className:[`"'][^`"']*[`"'],children:)?([^\]]+?)(?:\}\))?\]\}\)/,
+      (
+        _,
+        eeFn,
+        eArg,
+        tMemo,
+        uNs,
+        nPool,
+        rNow,
+        iVar,
+        feFn,
+        aColor,
+        oVar,
+        hMap,
+        sLbl,
+        cOut,
+        eWins,
+        zFn,
+        iconEl,
+        jsxNs,
+        hIconComp,
+        midBlock,
+        h2El,
+        cardsMapExpr,
+      ) =>
+        `function ${eeFn}(${eArg}){let ${tMemo}=(0,${uNs}.c)(19),{pool:${nPool},now:${rNow}}=${eArg},${iVar};${tMemo}[0]===${nPool}?${iVar}=${tMemo}[1]:(${iVar}=${nPool}.splitAccount?.accentColor||${feFn}(${nPool}.driver),${tMemo}[0]=${nPool},${tMemo}[1]=${iVar});let ${aColor}=${iVar},${oVar};${tMemo}[2]===${nPool}?${oVar}=${tMemo}[3]:(${oVar}=(()=>{const __b=${hMap}.get(${nPool}.driver)?.label??String(${nPool}.driver);return ${nPool}.splitAccount?(${nPool}.splitAccount.displayName||(${nPool}.splitTotal>1?\`\${__b} \${${nPool}.splitIndex}\`:__b)):__b})(),${tMemo}[2]=${nPool},${tMemo}[3]=${oVar});let ${sLbl}=${oVar},${cOut};if(${tMemo}[4]!==${aColor}||${tMemo}[5]!==${sLbl}||${tMemo}[6]!==${rNow}||${tMemo}[7]!==${nPool}){let ${eWins}=${zFn}(${nPool}),${iconEl};const __col1=Boolean(${nPool}.splitAccount)||${eWins}.length<=1;${tMemo}[9]!==${sLbl}||${tMemo}[10]!==${nPool}?(${iconEl}=(0,${jsxNs}.jsx)(${hIconComp},{driverKind:${nPool}.driver,displayName:${sLbl},accentColor:${nPool}.splitAccount?.accentColor,showBadge:Boolean(${nPool}.splitAccount?.accentColor),indicatorBackground:"var(--background)",className:"size-5",iconClassName:"size-4 text-foreground/80"}),${midBlock},${cOut}=(0,${jsxNs}.jsxs)("section",{className:__col1?"t3-quota-section t3-quota-col-1 flex flex-col gap-1.5":"t3-quota-section t3-quota-col-2 flex flex-col gap-1.5",children:[${h2El},(0,${jsxNs}.jsx)("div",{className:__col1?"t3-quota-grid-1 grid grid-cols-1 gap-2":"t3-quota-grid grid grid-cols-1 gap-2 md:grid-cols-2",children:${cardsMapExpr}})]})`,
+    );
+
+    // 3b. 0.1.11+ flattened React Compiler PoolSection (ze) with GT i18n hook
+    if (!out.includes("t3-quota-col-1")) {
+      out = out.replace(
+        /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.c\)\(\d+\),\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)\}=\2,([A-Za-z0-9_$]+);\3\[0\]===\5\.driver\?\7=\3\[1\]:\(\7=([A-Za-z0-9_$]+)\(\5\.driver\),\3\[0\]=\5\.driver,\3\[1\]=\7\);let ([A-Za-z0-9_$]+)=\7,([A-Za-z0-9_$]+);\3\[2\]===\5\.driver\?\10=\3\[3\]:\(\10=([A-Za-z0-9_$]+)\.get\(\5\.driver\)\?\.label\?\?String\(\5\.driver\),\3\[2\]=\5\.driver,\3\[3\]=\10\);let ([A-Za-z0-9_$]+)=\10,([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\5\),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),([A-Za-z0-9_$]+);\3\[4\]!==\12\|\|\3\[5\]!==\5\.driver\?\(\17=\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:\5\.driver,displayName:\12,indicatorBackground:[`"']var\(--background\)[`"'],className:[`"']size-5[`"'],iconClassName:[`"']size-4 text-foreground\/80[`"']\}\),\3\[4\]=\12,\3\[5\]=\5\.driver,\3\[6\]=\17\):\17=\3\[6\];([\s\S]{0,700}?)return \3\[(\d+)\]!==([A-Za-z0-9_$]+)\|\|\3\[(\d+)\]!==([A-Za-z0-9_$]+)\?\(([A-Za-z0-9_$]+)=\(0,\18\.jsxs\)\([`"']section[`"'],\{className:[`"']flex flex-col gap-3[`"'],children:\[\22,\24\]\}\),\3\[\21\]=\22,\3\[\23\]=\24,\3\[(\d+)\]=\25\):\25=\3\[\26\],\25\}/,
+        (
+          _,
+          fn,
+          eArg,
+          tM,
+          cNs,
+          nPool,
+          rNow,
+          iVar,
+          colorFn,
+          aCol,
+          oVar,
+          provMap,
+          sLbl,
+          lWins,
+          zFn,
+          uGt,
+          gtFn,
+          fIcon,
+          jsxNs,
+          iconComp,
+          midBody,
+          s1,
+          h2El,
+          s2,
+          cardsEl,
+          gOut,
+          s3,
+        ) =>
+          `function ${fn}(${eArg}){let ${tM}=(0,${cNs}.c)(22),{pool:${nPool},now:${rNow}}=${eArg},${iVar};${tM}[0]===${nPool}?${iVar}=${tM}[1]:(${iVar}=${nPool}.splitAccount?.accentColor||${colorFn}(${nPool}.driver),${tM}[0]=${nPool},${tM}[1]=${iVar});let ${aCol}=${iVar},${oVar};${tM}[2]===${nPool}?${oVar}=${tM}[3]:(${oVar}=(()=>{const __b=${provMap}.get(${nPool}.driver)?.label??String(${nPool}.driver);return ${nPool}.splitAccount?(${nPool}.splitAccount.displayName||(${nPool}.splitTotal>1?\`\${__b} \${${nPool}.splitIndex}\`:__b)):__b})(),${tM}[2]=${nPool},${tM}[3]=${oVar});let ${sLbl}=${oVar},${lWins}=${zFn}(${nPool}),${uGt}=${gtFn}(),${fIcon};const __col1=Boolean(${nPool}.splitAccount)||${lWins}.length<=1;${tM}[4]!==${sLbl}||${tM}[5]!==${nPool}?(${fIcon}=(0,${jsxNs}.jsx)(${iconComp},{driverKind:${nPool}.driver,displayName:${sLbl},accentColor:${nPool}.splitAccount?.accentColor,showBadge:Boolean(${nPool}.splitAccount?.accentColor),indicatorBackground:"var(--background)",className:"size-5",iconClassName:"size-4 text-foreground/80"}),${tM}[4]=${sLbl},${tM}[5]=${nPool},${tM}[6]=${fIcon}):${fIcon}=${tM}[6];${midBody}return ${tM}[${s1}]!==${h2El}||${tM}[${s2}]!==${cardsEl}||${tM}[19]!==__col1?(${gOut}=(0,${jsxNs}.jsxs)("section",{className:__col1?"t3-quota-section t3-quota-col-1 flex flex-col gap-1.5":"t3-quota-section t3-quota-col-2 flex flex-col gap-1.5",children:[${h2El},(0,${jsxNs}.jsx)("div",{className:__col1?"t3-quota-grid-1 grid grid-cols-1 gap-2":"t3-quota-grid grid grid-cols-1 gap-2 md:grid-cols-2",children:${cardsEl}})]}),${tM}[${s1}]=${h2El},${tM}[${s2}]=${cardsEl},${tM}[19]=__col1,${tM}[${s3}]=${gOut}):${gOut}=${tM}[${s3}],${gOut}}`,
+      );
+    }
+
+    // Key pool fragments by poolKey ?? driver in De / Be
+    out = out.replace(
+      /children:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)\}\)\},\3\.driver\)/g,
+      "children:(0,$1.jsx)($2,{pool:$3,now:$4})},$3.poolKey??$3.driver)",
+    );
+  }
+
+  // 4. Outer container class .t3-quota-sections
+  out = out.replace(
+    /([`"'])(?:t3-quota-sections\s+)?flex flex-col gap-(?:8|3\.5)\1/g,
+    (_, q) => `${q}t3-quota-sections flex flex-col gap-3.5${q}`,
+  );
+
+  // 4b. v1.2.1 Full-width Burn-rate Forecast footer row inside each PoolWindowCard (we)
+  //     Also auto-heals v1.2.0's cramped left-column placement if upgrading in-place.
+  if (out.includes("children:[l,m,h,(0,") && out.includes("__T3BurnBadge")) {
+    out = out.replace(
+      /\(0,([A-Za-z0-9_$]+)\.jsxs\)\("div",\{className:"flex flex-col gap-1",children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),\(0,\1\.jsx\)\(__T3BurnBadge,\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)\}\)\]\}\)/,
+      `(0,$1.jsxs)("div",{className:"flex flex-col gap-1",children:[$2,$3,$4]})`,
+    );
+  }
+  if (!out.includes("t3-burn-row")) {
+    const reactMatch = out.match(/\(\s*0\s*,\s*([A-Za-z0-9_$]+)\.useState\s*\)/);
+    const cardMatch = out.match(
+      /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.c\)\(\d+\),\{pool:([A-Za-z0-9_$]+),color:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+),label:([A-Za-z0-9_$]+),description:([A-Za-z0-9_$]+)\}=\2([\s\S]{0,2400}?)\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']div[`"'],\{className:[`"']t3-quota-card[^`"']*[`"'],children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/,
+    );
+    if (reactMatch && cardMatch) {
+      const reactNs = reactMatch[1];
+      const jsxNs = cardMatch[11];
+      const poolV = cardMatch[5];
+      const nowV = cardMatch[7];
+      const patchedCard = cardMatch[0].replace(
+        `children:[${cardMatch[12]},${cardMatch[13]},${cardMatch[14]}]`,
+        () => `children:[${cardMatch[12]},${cardMatch[13]},${cardMatch[14]},(0,${jsxNs}.jsx)(__T3BurnBadge,{pool:${poolV},now:${nowV}})]`,
+      );
+      out = out.replace(cardMatch[0], () => patchedCard);
+      const burnComp = `function __T3BurnBadge({pool,now}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);const fc=globalThis.__t3QuotaUi?.computeBurnForecast?.(pool,now);if(!fc||!fc.text)return null;return(0,${jsxNs}.jsx)("div",{className:"t3-burn-row",children:(0,${jsxNs}.jsx)("span",{className:"t3-burn-badge t3-burn-"+fc.tone,title:fc.title||fc.text,children:fc.text})})}`;
+      if (out.includes("function __T3BurnBadge(")) {
+        out = out.replace(/function __T3BurnBadge\([\s\S]*?\}\n/, () => `${burnComp}\n`);
+      } else {
+        out += `\n${burnComp}\n`;
+      }
+    }
+  }
+
+  if (out.includes("__t3LimViewZh")) return out;
+
+  // 5. Full Limits tab localization (dynamic zh/en + CNY/USD $0 cap)
+  out = out.replace(
+    /className:[`"']text-sm font-medium text-foreground[`"'],children:([A-Za-z0-9_$]+\?\?[A-Za-z0-9_$]+\.label)/g,
+    'className:"text-sm font-medium text-foreground",children:__t3WinLbl($1)',
+  );
+  out = out.replace(
+    /className:[`"']truncate text-muted-foreground[`"'],children:([A-Za-z0-9_$]+\.label)/g,
+    'className:"truncate text-muted-foreground",children:__t3WinLbl($1)',
+  );
+  out = out.replace(
+    /\(([`"'])span\1,\{children:\1left\1\}\)/g,
+    '("span",{children:__t3LimViewZh()?"剩余":"left"})',
+  );
+  out = out.replace(
+    /([A-Za-z0-9_$]+)\?\.replace\([`"']resets in [`"'],[`"']↻ [`"']\)/g,
+    '(__t3LimViewZh()?($1?.replace(/^(.+)后重置$/,"↻ $$1")):($1?.replace("resets in ","↻ ")))',
+  );
+  out = out.replace(
+    /([`"'])\$0 cap\1/g,
+    '(__t3LimViewZh()?(__t3LimViewCny()?"¥0 限额":"$0 限额"):"$0 cap")',
+  );
+  out = out.replace(
+    /label:[`"']Plan[`"'],children:([A-Za-z0-9_$]+\.plan)/g,
+    'label:__t3LimViewZh()?"套餐":"Plan",children:$1',
+  );
+  out = out.replace(
+    /([A-Za-z0-9_$]+\.environments\.length)>0\?[`"']Signed in[`"']:[`"']Via[`"']/g,
+    '$1>0?(__t3LimViewZh()?"登录环境":"Signed in"):(__t3LimViewZh()?"来源":"Via")',
+  );
+  out = out.replace(
+    /label:[`"']Left[`"'],children:\[([A-Za-z0-9_$]+),[`"']%[`"']\]/g,
+    'label:__t3LimViewZh()?"剩余额度":"Left",children:[$1,"%"]',
+  );
+  out = out.replace(
+    /label:[`"']Resets[`"'],children:\[/g,
+    'label:__t3LimViewZh()?"重置时间":"Resets",children:[',
+  );
+  out = out.replace(
+    /label:[`"']Even pace[`"'],children:\[([A-Za-z0-9_$]+),[`"']% left by now[`"']\]/g,
+    'label:__t3LimViewZh()?"均衡水位":"Even pace",children:__t3LimViewZh()?["匀速应剩 ",$1,"%"]:[$1,"% left by now"]',
+  );
+  out = out.replace(
+    /label:[`"']Restores[`"'],children:\[[`"']\+[`"'],([A-Za-z0-9_$]+\.restoresPercent),[`"']% of pool[`"']\]/g,
+    'label:__t3LimViewZh()?"重置恢复":"Restores",children:__t3LimViewZh()?["恢复总池 +",$1,"%"]:["+",$1,"% of pool"]',
+  );
+  out = out.replace(
+    /ariaLabel:[`"']Toggle account email visibility[`"'],revealTooltip:[`"']Click to reveal email[`"'],hideTooltip:[`"']Click to hide email[`"']/g,
+    'ariaLabel:__t3LimViewZh()?"切换账号邮箱显示":"Toggle account email visibility",revealTooltip:__t3LimViewZh()?"点击显示邮箱":"Click to reveal email",hideTooltip:__t3LimViewZh()?"点击隐藏邮箱":"Click to hide email"',
+  );
+  out = out.replace(
+    /label:[`"']Ahead of pace: spending faster than the window elapses[`"']/g,
+    'get label(){return __t3LimViewZh()?"消耗偏快：当前消耗速度高于时间窗口流逝速度":"Ahead of pace: spending faster than the window elapses"}',
+  );
+  out = out.replace(
+    /label:[`"']On pace with the window[`"']/g,
+    'get label(){return __t3LimViewZh()?"进度均衡：消耗速度与时间窗口基本同步":"On pace with the window"}',
+  );
+  out = out.replace(
+    /label:[`"']Under pace: headroom left for the rest of the window[`"']/g,
+    'get label(){return __t3LimViewZh()?"余量充裕：消耗速度低于时间流逝，剩余额度充足":"Under pace: headroom left for the rest of the window"}',
+  );
+  out = out.replace(
+    /children:\[([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\)),[`"']% left[`"']\]/g,
+    'children:__t3LimViewZh()?["剩余 ",$1,"%"]:[$1,"% left"]',
+  );
+  out = out.replace(
+    /children:\[([A-Za-z0-9_$]+),[`"']% left[`"'],([A-Za-z0-9_$]+)\]/g,
+    'children:__t3LimViewZh()?["剩余 ",$1,"%",$2]:[$1,"% left",$2]',
+  );
+  out = out.replace(
+    /` · \$\{([A-Za-z0-9_$]+)\}% of the window left`/g,
+    '(__t3LimViewZh()?` · 窗口剩余 ${$1}%`:` · ${$1}% of the window left`)',
+  );
+  out = out.replace(
+    /([`"'])The line is where even spending would be\.\1/g,
+    '(__t3LimViewZh()?"竖线代表按时间匀速消耗的参考水位。":"The line is where even spending would be.")',
+  );
+  out = out.replace(
+    /children:\[[`"']Resets [`"'],/g,
+    'children:[__t3LimViewZh()?"重置于 ":"Resets ",',
+  );
+  out = out.replace(
+    /([`"'])No provider on the selected environments reports subscription limits\.\1/g,
+    '(__t3LimViewZh()?"当前所选环境中暂无上报订阅配额的模型厂商。":"No provider on the selected environments reports subscription limits.")',
+  );
+  out = out.replace(
+    /([`"'])View usage in ChatGPT with your connected account\.\1/g,
+    '(__t3LimViewZh()?"使用已关联账号前往 ChatGPT 查看用量详情。":"View usage in ChatGPT with your connected account.")',
+  );
+  out = out.replace(
+    /children:\[[`"']Manage usage[`"'],/g,
+    'children:[__t3LimViewZh()?"管理用量":"Manage usage",',
+  );
+  out = out.replace(
+    /\?[`"']Using…[`"']:/g,
+    '?(__t3LimViewZh()?"使用中…":"Using…"):',
+  );
+  out = out.replace(
+    /\?[`"']Using reset credit…[`"']:/g,
+    '?(__t3LimViewZh()?"正在使用重置券…":"Using reset credit…"):',
+  );
+  out = out.replace(
+    /children:[`"']Use a reset credit\?[`"']/g,
+    'children:__t3LimViewZh()?"确认使用重置券？":"Use a reset credit?"',
+  );
+  out = out.replace(
+    /children:[`"']Cancel[`"']/g,
+    'children:__t3LimViewZh()?"取消":"Cancel"',
+  );
+  out = out.replace(
+    /children:[`"']Use credit[`"']/g,
+    'children:__t3LimViewZh()?"确认使用":"Use credit"',
+  );
+
+  out += `\nfunction __t3LimViewZh(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0}function __t3LimViewCny(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isCny():!1}function __t3WinLbl(e){return globalThis.__t3QuotaUi?.translateWindowLabel?globalThis.__t3QuotaUi.translateWindowLabel(e):e}\n`;
+  return out;
+}
+
+function patchChatUsageBundle(src) {
+  // Auto-heal v1.1-v1.3 already-patched _chat.usage bundle to add macOS Cache Cleaner button
+  if (src.includes("__T3UsageRootWrapper")) {
+    if (!src.includes("openCacheCleaner")) {
+      return src.replace(
+        /return \(0,([A-Za-z0-9_$]+)\.jsxs\)\(\1\.Fragment,\{children:\[([\s\S]+?),__langSeg\]\}\);/,
+        `const __cacheBtn=(0,$1.jsx)("button",{type:"button",className:"t3-pin-bar-btn",title:isZh?"预览并清理 macOS 磁盘缓存":"Preview & clean macOS disk cache",onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),children:isZh?"🧹 缓存":"🧹 Cache"});return (0,$1.jsxs)($1.Fragment,{children:[$2,__langSeg,__cacheBtn]});`,
+      );
+    }
+    return src;
+  }
+  let out = src;
+
+  const reactNsMatch = out.match(/\(\s*0\s*,\s*([A-Za-z0-9_$]+)\.useState\s*\)\([`"']model[`"']\)/);
+  const segMatchLegacy = out.match(
+    /\.map\([A-Za-z0-9_$]+=>\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{value:[A-Za-z0-9_$]+\.value,title:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\),children:[A-Za-z0-9_$]+\.label\}[\s\S]{0,160}?\(0,\1\.jsx\)\(([A-Za-z0-9_$]+),\{"aria-label":[`"']Usage metric[`"']/,
+  );
+  const segMatchV11 = !segMatchLegacy
+    ? out.match(
+        /\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{"aria-label":[A-Za-z0-9_$]+\([`"']Usage period[`"']\),variant:[`"']segmented[`"'],[\s\S]{0,240}?\(0,\1\.jsx\)\(([A-Za-z0-9_$]+),\{value:String\([A-Za-z0-9_$]+\.days\),title:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\),children:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\.label\)\}/,
+      )
+    : null;
+  const fmtUsdMatchV11 = out.match(
+    /Cost by speed[`"']\)[\s\S]{0,180}?format:[A-Za-z0-9_$]+=>([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+\)/,
+  );
+  const fmtUsdMatchLegacy = !fmtUsdMatchV11
+    ? out.match(
+        /import\{[^}]*\bd as ([A-Za-z0-9_$]+)[^}]*\}from[`"']\.\/usageFormat-[^`"']+[`"']/,
+      )
+    : null;
+  const tooltipMatch = out.match(
+    /\(0,[A-Za-z0-9_$]+\.jsxs\)\(([A-Za-z0-9_$]+),\{children:\[\(0,[A-Za-z0-9_$]+\.jsx\)\(([A-Za-z0-9_$]+),\{render:\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']h-full min-w-1[\s\S]{0,220}?\(0,[A-Za-z0-9_$]+\.jsxs\)\(([A-Za-z0-9_$]+),\{/,
+  );
+
+  if (!reactNsMatch || (!segMatchLegacy && !segMatchV11) || (!fmtUsdMatchV11 && !fmtUsdMatchLegacy)) {
+    return out;
+  }
+
+  const reactNs = reactNsMatch[1];
+  const jsxNs = segMatchLegacy ? segMatchLegacy[1] : segMatchV11[1];
+  const toggleItemIdent = segMatchLegacy ? segMatchLegacy[2] : segMatchV11[3];
+  const toggleGroupIdent = segMatchLegacy ? segMatchLegacy[3] : segMatchV11[2];
+  const fmtUsdIdent = fmtUsdMatchV11 ? fmtUsdMatchV11[1] : fmtUsdMatchLegacy[1];
+  const tooltipRootIdent = tooltipMatch ? tooltipMatch[1] : null;
+  const tooltipTriggerIdent = tooltipMatch ? tooltipMatch[2] : null;
+  const tooltipPopupIdent = tooltipMatch ? tooltipMatch[3] : null;
+
+  // 1. Preserve selectedEnvironmentIds & breakdown mode ("model" | "time") across instant currency/lang re-keying
+  out = out.replace(
+    new RegExp(
+      `\\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\\]=\\(0,${reactNs.replace(/\$/g, "\\$")}\\.useState\\)\\(null\\),([A-Za-z0-9_$]+);([A-Za-z0-9_$]+\\[\\d+\\]===[A-Za-z0-9_$]+\\.hiddenProviders)`,
+    ),
+    (_, cVar, wVar, tVar, rest) => `[${cVar},${wVar}]=__t3UseSavedEnvIds(),${tVar};${rest}`,
+  );
+  out = out.replace(
+    new RegExp(
+      `\\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\\]=\\(0,${reactNs.replace(/\$/g, "\\$")}\\.useState\\)\\([\`"']model[\`"']\\)`,
+    ),
+    (_, hVar, gVar) => `[${hVar},${gVar}]=__t3UseSavedBreakdown()`,
+  );
+
+  // 2. Inject Currency (¥ CNY | $ USD), Language (中 | EN) & Cache Cleaner into wide & compact toolbars
+  out = out.replace(
+    /className:[`"']ms-auto hidden shrink-0 items-center justify-end gap-2 @4xl\/usage-header:flex[`"'],children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]/,
+    (_, periodEl, metricEl, refreshEl) =>
+      `className:"ms-auto hidden shrink-0 items-center justify-end gap-2 @4xl/usage-header:flex",children:[${periodEl},${metricEl},__t3RenderToolbarToggles(!1),${refreshEl}]`,
+  );
+  if (/className:[`"']ms-auto flex shrink-0 items-center justify-end gap-1 @4xl\/usage-header:hidden[`"'],children:\[/.test(out)) {
+    out = out.replace(
+      /className:[`"']ms-auto flex shrink-0 items-center justify-end gap-1 @4xl\/usage-header:hidden[`"'],children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]/,
+      (_, periodEl, metricEl, refreshEl) =>
+        `className:"ms-auto flex shrink-0 items-center justify-end gap-1 @4xl/usage-header:hidden",children:[${periodEl},${metricEl},__t3RenderToolbarToggles(!0),${refreshEl}]`,
+    );
+  } else {
+    const compactClsMatch = out.match(
+      /([A-Za-z0-9_$]+)=[`"']ms-auto flex shrink-0 items-center justify-end gap-1 @4xl\/usage-header:hidden[`"']/,
+    );
+    if (compactClsMatch) {
+      const clsVar = compactClsMatch[1];
+      out = out.replace(
+        new RegExp(
+          `className:${clsVar.replace(/\$/g, "\\$")},children:\\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\\]`,
+        ),
+        (_, periodEl, metricEl, refreshEl) =>
+          `className:${clsVar},children:[${periodEl},${metricEl},__t3RenderToolbarToggles(!0),${refreshEl}]`,
+      );
+    }
+  }
+
+  // 3. Chart Y-axis clean RMB tick scaling
+  out = out.replace(
+    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\2\.reduce\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>\6\.bands\.reduce\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>Math\.max\(\7,\8\.value\),\5\),0\);return \4===0&&\3\.size>0\?\{max:([A-Za-z0-9_$]+),ticks:([A-Za-z0-9_$]+),labeled:!1\}:\{\.\.\.([A-Za-z0-9_$]+)\(\4,\9\),labeled:!0\}\}/,
+    (_, fnName, colsArg, loadArg, maxVar, a1, b1, a2, b2, wnIdent, pnIdent, nnIdent) =>
+      `function ${fnName}(${colsArg},${loadArg},__metric){let ${maxVar}=${colsArg}.reduce((${a1},${b1})=>${b1}.bands.reduce((${a2},${b2})=>Math.max(${a2},${b2}.value),${a1}),0);if(${maxVar}===0&&${loadArg}.size>0)return{max:${wnIdent},ticks:${pnIdent},labeled:!1};if(__metric==="cost"&&__t3UsageCny()&&${maxVar}>0){const __r=__t3UsageRate(),__sc=${nnIdent}(${maxVar}*__r,${wnIdent});return{max:__sc.max/__r,ticks:__sc.ticks.map(v=>v/__r),labeled:!0}}return{...${nnIdent}(${maxVar},${wnIdent}),labeled:!0}}`,
+  );
+  out = out.replace(
+    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\2,\3,\4\),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\7,\6\)/,
+    (_, lnName, pArg, mArg, metricArg, provArg, loadArg, aVar, onFn, oVar, fnFn) =>
+      `function ${lnName}(${pArg},${mArg},${metricArg},${provArg},${loadArg}){let ${aVar}=${onFn}(${pArg},${mArg},${metricArg}),${oVar}=${fnFn}(${aVar},${loadArg},${metricArg})`,
+  );
+
+  out = out.replace(
+    /className:[`"']relative h-56 w-14 shrink-0[`"']/g,
+    'className:"t3-usage-yaxis relative h-56 w-14 shrink-0"',
+  );
+  out = out.replace(
+    /className:[`"']flex justify-between pl-16 text-3xs text-muted-foreground uppercase[`"']/g,
+    'className:"t3-usage-xaxis flex justify-between pl-16 text-3xs text-muted-foreground uppercase"',
+  );
+
+  // 4. Chart Hover Tooltip: localize "Total" -> "合计" & display reference FX rate note in CNY mode
+  if (
+    /className:[`"']text-muted-foreground[`"'],children:[`"']Total[`"']/.test(out)
+  ) {
+    out = out.replace(
+      /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{tooltipRef:([A-Za-z0-9_$]+),label:([A-Za-z0-9_$]+),column:([A-Za-z0-9_$]+),providers:([A-Za-z0-9_$]+),loadingProviders:([A-Za-z0-9_$]+),format:([A-Za-z0-9_$]+)\}=\2([\s\S]*?)className:[`"']text-muted-foreground[`"'],children:[`"']Total[`"']([\s\S]*?)className:[`"']surface-glass pointer-events-none absolute z-10 min-w-36 max-w-full rounded-xl border border-border\/50 px-2\.5 py-2 text-xs shadow-lg[`"'],style:([A-Za-z0-9_$]+),children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]/,
+      (
+        _,
+        rnFn,
+        eArg,
+        tMemo,
+        refVar,
+        lblVar,
+        colVar,
+        provVar,
+        loadVar,
+        fmtVar,
+        mid1,
+        mid2,
+        styleVar,
+        uChild,
+        dChild,
+        totChild,
+      ) =>
+        `function ${rnFn}(${eArg}){let ${tMemo}=(0,${
+          out.match(/var [A-Za-z0-9_$]+=e\(t\(\),1\),([A-Za-z0-9_$]+)=n\(\)/)?.[1] ?? "Q"
+        }.c)(26),{tooltipRef:${refVar},label:${lblVar},column:${colVar},providers:${provVar},loadingProviders:${loadVar},format:${fmtVar}}=${eArg}${mid1}className:"text-muted-foreground",children:__t3UsageZh()?"合计":"Total"${mid2}className:"surface-glass pointer-events-none absolute z-10 min-w-36 max-w-full rounded-xl border border-border/50 px-2.5 py-2 text-xs shadow-lg",style:${styleVar},children:[${uChild},${dChild},${totChild},${fmtVar}===${fmtUsdIdent}&&__t3UsageCny()?(0,${jsxNs}.jsx)("div",{className:"mt-1 text-3xs text-muted-foreground/80 tabular-nums",children:__t3UsageZh()?"参考汇率 $1 = ¥"+__t3UsageRate():"Ref: $1 = ¥"+__t3UsageRate()}):null]`,
+    );
+  } else {
+    // 0.1.11+ Kn tooltip with ref:n and GT-wrapped Total; detect CNY mode via formatted 0 string
+    out = out.replace(
+      /(function [A-Za-z0-9_$]+\([A-Za-z0-9_$]+\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{tooltipRef:[A-Za-z0-9_$]+,label:[A-Za-z0-9_$]+,column:[A-Za-z0-9_$]+,providers:[A-Za-z0-9_$]+,loadingProviders:[A-Za-z0-9_$]+,format:([A-Za-z0-9_$]+)\}=[A-Za-z0-9_$]+[\s\S]{0,1800}?ref:[A-Za-z0-9_$]+,className:[`"']surface-glass pointer-events-none absolute z-10 min-w-36 max-w-full rounded-xl border border-border\/50 px-2\.5 py-2 text-xs shadow-lg[`"'],style:[A-Za-z0-9_$]+,children:\[[A-Za-z0-9_$]+,[A-Za-z0-9_$]+,[A-Za-z0-9_$]+)\]/,
+      (_, prefix, fmtVar) =>
+        `${prefix},__t3UsageCny()&&typeof ${fmtVar}==="function"&&String(${fmtVar}(0)).includes("¥")?(0,${jsxNs}.jsx)("div",{className:"mt-1 text-3xs text-muted-foreground/80 tabular-nums",children:__t3UsageZh()?"参考汇率 $1 = ¥"+__t3UsageRate():"Ref: $1 = ¥"+__t3UsageRate()}):null]`,
+    );
+  }
+
+  // 5. Complete Localization of Cost / Tokens / Breakdown / Filter / Modals
+  out = out.replace(
+    /\(([`"'])h1\1,\{children:\1Usage\1\}\)/g,
+    '("h1",{children:__t3UsageZh()?"用量与配额":"Usage"})',
+  );
+  out = out.replace(
+    /`\$\{([A-Za-z0-9_$]+\([^)]+\))\} to \$\{([A-Za-z0-9_$]+\([^)]+\))\}`/g,
+    '(__t3UsageZh()?`${$1} 至 ${$2}`:`${$1} to ${$2}`)',
+  );
+  out = out.replace(
+    /\?[`"']All environments[`"']:/g,
+    '?(__t3UsageZh()?"全部环境":"All environments"):',
+  );
+  out = out.replace(
+    /children:[`"']All environments[`"']/g,
+    'children:__t3UsageZh()?"全部环境":"All environments"',
+  );
+  out = out.replace(
+    /`\$\{([A-Za-z0-9_$]+\.length)\} environments`/g,
+    '(__t3UsageZh()?`${$1} 个环境`:`${$1} environments`)',
+  );
+  out = out.replace(
+    /\?[`"']All providers[`"']:/g,
+    '?(__t3UsageZh()?"全部厂商":"All providers"):',
+  );
+  out = out.replace(
+    /children:[`"']All providers[`"']/g,
+    'children:__t3UsageZh()?"全部厂商":"All providers"',
+  );
+  out = out.replace(
+    /\?[`"']No providers[`"']:/g,
+    '?(__t3UsageZh()?"未选厂商":"No providers"):',
+  );
+  out = out.replace(
+    /`\$\{([A-Za-z0-9_$]+\.length)\} providers`/g,
+    '(__t3UsageZh()?`${$1} 个厂商`:`${$1} providers`)',
+  );
+  out = out.replace(
+    /\?[`"']Refresh limits[`"']:[`"']Refresh usage[`"']/g,
+    '?(__t3UsageZh()?"刷新限额":"Refresh limits"):(__t3UsageZh()?"刷新用量":"Refresh usage")',
+  );
+  out = out.replace(
+    /`Updating \$\{([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\[0\]\))\}…`:`Updating \$\{([A-Za-z0-9_$]+\.length)\} providers…`/g,
+    '(__t3UsageZh()?`正在更新 ${$1}…`:`Updating ${$1}…`):(__t3UsageZh()?`正在更新 ${$2} 个厂商…`:`Updating ${$2} providers…`)',
+  );
+  out = out.replace(
+    /\?[`"']Update required[`"']:/g,
+    '?(__t3UsageZh()?"需更新":"Update required"):',
+  );
+  out = out.replace(
+    /\?[`"']Scanning…[`"']:/g,
+    '?(__t3UsageZh()?"扫描中…":"Scanning…"):',
+  );
+  out = out.replace(
+    /\?[`"']Refreshing…[`"']:/g,
+    '?(__t3UsageZh()?"刷新中…":"Refreshing…"):',
+  );
+  out = out.replace(
+    /:[`"']Ready[`"']:/g,
+    ':(__t3UsageZh()?"就绪":"Ready"):',
+  );
+  out = out.replace(
+    /:[`"']Connecting…[`"']:/g,
+    ':(__t3UsageZh()?"连接中…":"Connecting…"):',
+  );
+  out = out.replace(
+    /:[`"']Unavailable[`"']/g,
+    ':(__t3UsageZh()?"不可用":"Unavailable")',
+  );
+  out = out.replace(
+    /children:[`"']No environments connected\.[`"']/g,
+    'children:__t3UsageZh()?"暂无已连接的运行环境。":"No environments connected."',
+  );
+  out = out.replace(
+    /children:[`"']Totals are partial while selected environments scan\.[`"']/g,
+    'children:__t3UsageZh()?"所选环境正在扫描，当前汇总为部分数据。":"Totals are partial while selected environments scan."',
+  );
+  out = out.replace(
+    /\[([A-Za-z0-9_$]+),[`"']Model prices[`"']\]/g,
+    '[$1,__t3UsageZh()?"自定义模型单价":"Model prices"]',
+  );
+  out = out.replace(
+    /\?[`"']This environment could not report usage\.[`"']:/g,
+    '?(__t3UsageZh()?"该运行环境无法上报用量数据。":"This environment could not report usage."):',
+  );
+  out = out.replace(
+    /`Connect an environment to see \$\{([A-Za-z0-9_$]+)\?[`"']limits[`"']:[`"']usage[`"']\}\.`:`Select an environment to see \$\{\1\?[`"']limits[`"']:[`"']usage[`"']\}\.`/g,
+    '(__t3UsageZh()?`请先连接运行环境以查看${$1?"限额":"用量"}。`:`Connect an environment to see ${$1?"limits":"usage"}.`):(__t3UsageZh()?`请至少选择一个运行环境以查看${$1?"限额":"用量"}。`:`Select an environment to see ${$1?"limits":"usage"}.`)',
+  );
+  out = out.replace(
+    /children:\[([A-Za-z0-9_$]+),[`"'] sessions[`"']\]/g,
+    'children:[$1,__t3UsageZh()?" 次会话":" sessions"]',
+  );
+  out = out.replace(
+    /([A-Za-z0-9_$]+)===[`"']cost[`"']&&[`"'] · API estimate[`"']/g,
+    '($1==="cost"&&(__t3UsageZh()?(__t3UsageCny()?" · 按官方 API 单价估算 (汇率 "+__t3UsageRate()+")":" · 按官方 API 单价估算"):(__t3UsageCny()?" · API estimate ($1 = ¥"+__t3UsageRate()+")":" · API estimate")))',
+  );
+  out = out.replace(
+    /children:\[[`"']API estimate excludes [`"'],([A-Za-z0-9_$]+\([A-Za-z0-9_$.]+\)),[`"'] unpriced records\.[`"']\]/g,
+    'children:__t3UsageZh()?["估算结果不含 ",$1," 的未定价记录。"]:["API estimate excludes ",$1," unpriced records."]',
+  );
+  out = out.replace(
+    /children:[`"']ChatGPT shared usage[`"']/g,
+    'children:__t3UsageZh()?"ChatGPT 共享用量":"ChatGPT shared usage"',
+  );
+  out = out.replace(
+    /`\$\{([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\))\} \$\{([A-Za-z0-9_$]+)===1\?[`"']session[`"']:[`"']sessions[`"']\}`/g,
+    '(__t3UsageZh()?`${$1} 次会话`:`${$1} ${$2===1?"session":"sessions"}`)',
+  );
+  out = out.replace(
+    /([A-Za-z0-9_$]+)===[`"']cost[`"']\?`\$\{([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\))\} of cost · \$\{([A-Za-z0-9_$]+\([^)]+\))\} tokens`:`\$\{\2\} of tokens · \$\{([A-Za-z0-9_$]+\([^)]+\))\}`/g,
+    '($1==="cost"?(__t3UsageZh()?`${$2} 费用占比 · ${$3} Token`:`${$2} of cost · ${$3} tokens`):(__t3UsageZh()?`${$2} Token 占比 · ${$4}`:`${$2} of tokens · ${$4}`))',
+  );
+  out = out.replace(
+    /let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\?[`"']Hourly[`"']:[`"']Daily[`"'],([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)===[`"']tokens[`"']\?[`"']processed tokens[`"']:[`"']cost[`"'],([A-Za-z0-9_$]+);([A-Za-z0-9_$]+\[\d+\])!==\1\|\|([A-Za-z0-9_$]+\[\d+\])!==\3\?\(\5=\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']h2[`"'],\{className:[`"']text-sm font-medium text-foreground[`"'],children:\[\1,[`"'] [`"'],\3\]\}\)/g,
+    (_, peVar, isHrVar, meVar, metricVar, qVar, m1, m2, jNs) =>
+      `let ${peVar}=${isHrVar}?"Hourly":"Daily",${meVar}=${metricVar}==="tokens"?"processed tokens":"cost",${qVar};${m1}!==${peVar}||${m2}!==${meVar}?(${qVar}=(0,${jNs}.jsxs)("h2",{className:"text-sm font-medium text-foreground",children:__t3UsageZh()?[${metricVar}==="tokens"?(${isHrVar}?"每小时处理 Token":"每日处理 Token"):(${isHrVar}?"每小时估算费用":"每日估算费用")]:[${peVar}," ",${meVar}]})`,
+  );
+  out = out.replace(
+    /children:[`"']Totals[`"']/g,
+    'children:__t3UsageZh()?"总计":"Totals"',
+  );
+  out = out.replace(
+    /label:[`"']Processed tokens[`"']/g,
+    'label:__t3UsageZh()?"总处理 Token":"Processed tokens"',
+  );
+  out = out.replace(
+    /label:[`"']Cached input[`"']/g,
+    'label:__t3UsageZh()?"缓存命中输入":"Cached input"',
+  );
+  out = out.replace(
+    /label:[`"']Uncached input[`"']/g,
+    'label:__t3UsageZh()?"未命中输入":"Uncached input"',
+  );
+  out = out.replace(
+    /label:[`"']Cache savings[`"']/g,
+    'label:__t3UsageZh()?"缓存节省":"Cache savings"',
+  );
+  out = out.replace(
+    /labels:\[[`"']Processed tokens[`"'],[`"']Cached input[`"'],[`"']Uncached input[`"'],[`"']Output[`"'],[`"']Cache savings[`"']\]/g,
+    'labels:__t3UsageZh()?["总处理 Token","缓存命中输入","未命中输入","输出","缓存节省"]:["Processed tokens","Cached input","Uncached input","Output","Cache savings"]',
+  );
+  out = out.replace(
+    /label:[`"']Cost by type[`"']/g,
+    'label:__t3UsageZh()?"按类型费用":"Cost by type"',
+  );
+  out = out.replace(
+    /label:[`"']Cost by speed[`"']/g,
+    'label:__t3UsageZh()?"按速度费用":"Cost by speed"',
+  );
+  out = out.replace(
+    /label:[`"']Tokens by type[`"']/g,
+    'label:__t3UsageZh()?"按类型 Token":"Tokens by type"',
+  );
+  out = out.replace(
+    /\{key:[`"']inputCostPerMillionTokens[`"'],label:[`"']Input[`"'],optional:!1\},\{key:[`"']outputCostPerMillionTokens[`"'],label:[`"']Output[`"'],optional:!1\},\{key:[`"']cacheReadCostPerMillionTokens[`"'],label:[`"']Cache read[`"'],optional:!0\},\{key:[`"']cacheWriteCostPerMillionTokens[`"'],label:[`"']Cache write[`"'],optional:!0\}/g,
+    '{key:"inputCostPerMillionTokens",get label(){return __t3UsageZh()?"输入":"Input"},optional:!1},{key:"outputCostPerMillionTokens",get label(){return __t3UsageZh()?"输出":"Output"},optional:!1},{key:"cacheReadCostPerMillionTokens",get label(){return __t3UsageZh()?"缓存读取":"Cache read"},optional:!0},{key:"cacheWriteCostPerMillionTokens",get label(){return __t3UsageZh()?"缓存写入":"Cache write"},optional:!0}',
+  );
+  out = out.replace(/label:[`"']Input[`"'],value:/g, 'label:__t3UsageZh()?"输入":"Input",value:');
+  out = out.replace(/label:[`"']Cache read[`"'],value:/g, 'label:__t3UsageZh()?"缓存读取":"Cache read",value:');
+  out = out.replace(/label:[`"']Cache write[`"'],value:/g, 'label:__t3UsageZh()?"缓存写入":"Cache write",value:');
+  out = out.replace(/label:[`"']Output[`"'],value:/g, 'label:__t3UsageZh()?"输出":"Output",value:');
+  out = out.replace(/label:[`"']Other[`"'],value:/g, 'label:__t3UsageZh()?"其他":"Other",value:');
+  out = out.replace(/label:[`"']Standard[`"'],value:/g, 'label:__t3UsageZh()?"标准":"Standard",value:');
+  out = out.replace(/label:[`"']Fast[`"'],value:/g, 'label:__t3UsageZh()?"极速":"Fast",value:');
+  out = out.replace(/label:[`"']Ultrafast[`"'],value:/g, 'label:__t3UsageZh()?"超极速":"Ultrafast",value:');
+  out = out.replace(/children:\[[`"']Premium [`"'],/g, 'children:[__t3UsageZh()?"溢价 ":"Premium ",');
+  out = out.replace(/children:[`"']Breakdown[`"']/g, 'children:__t3UsageZh()?"消耗明细":"Breakdown"');
+  out = out.replace(
+    /\{value:[`"']model[`"'],label:[`"']Model[`"']\}/g,
+    '{value:"model",get label(){return __t3UsageZh()?"按模型":"Model"}}',
+  );
+  out = out.replace(
+    /let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\?[`"']Hour[`"']:[`"']Day[`"'],([A-Za-z0-9_$]+);([A-Za-z0-9_$]+\[\d+\])===\1\?\3=([A-Za-z0-9_$]+\[\d+\]):\(\3=\[([A-Za-z0-9_$]+),\{value:[`"']time[`"'],label:\1\}\]/g,
+    (_, leVar, isHrVar, reVar, c1, c2, ieVar) =>
+      `let ${leVar}=${isHrVar}?(__t3UsageZh()?"按小时":"Hour"):(__t3UsageZh()?"按日期":"Day"),${reVar};${c1}===${leVar}?${reVar}=${c2}:(${reVar}=[${ieVar},{value:"time",label:${leVar}}]`,
+  );
+  out = out.replace(
+    /className:[`"']w-full py-2 text-left font-normal[`"'],children:[`"']Model[`"']/g,
+    'className:"w-full py-2 text-left font-normal",children:__t3UsageZh()?"模型":"Model"',
+  );
+  out = out.replace(
+    /className:[`"']py-2 pl-6 font-normal[`"'],children:[`"']Cost[`"']/g,
+    'className:"py-2 pl-6 font-normal",children:__t3UsageZh()?"费用":"Cost"',
+  );
+  out = out.replace(
+    /className:[`"']hidden py-2 pl-6 font-normal sm:table-cell[`"'],children:[`"']Share[`"']/g,
+    'className:"hidden py-2 pl-6 font-normal sm:table-cell",children:__t3UsageZh()?"占比":"Share"',
+  );
+  out = out.replace(
+    /className:[`"']py-2 pr-2 pl-6 font-normal[`"'],children:[`"']Tokens[`"']/g,
+    'className:"py-2 pr-2 pl-6 font-normal",children:__t3UsageZh()?"Token":"Tokens"',
+  );
+  out = out.replace(
+    /className:[`"']py-2 pl-2 font-normal[`"'],children:([A-Za-z0-9_$]+)\?[`"']Hour[`"']:[`"']Day[`"']/g,
+    'className:"py-2 pl-2 font-normal",children:$1?(__t3UsageZh()?"时间":"Hour"):(__t3UsageZh()?"日期":"Day")',
+  );
+  out = out.replace(
+    /className:[`"']py-2 pl-4 text-right font-normal[`"'],children:[`"']Total[`"']/g,
+    'className:"py-2 pl-4 text-right font-normal",children:__t3UsageZh()?"合计":"Total"',
+  );
+  out = out.replace(
+    /className:[`"']py-2 pr-2 pl-4 text-right font-normal[`"'],children:[`"']Tokens[`"']/g,
+    'className:"py-2 pr-2 pl-4 text-right font-normal",children:__t3UsageZh()?"Token":"Tokens"',
+  );
+  out = out.replace(
+    /children:[`"']No activity in this window\.[`"']/g,
+    'children:__t3UsageZh()?"当前时间范围内暂无消耗记录。":"No activity in this window."',
+  );
+  out = out.replace(/children:[`"']Unpriced[`"']/g, 'children:__t3UsageZh()?"未定价":"Unpriced"');
+  out = out.replace(/\?[`"']Unpriced[`"']:/g, '?(__t3UsageZh()?"未定价":"Unpriced"):');
+  out = out.replace(/label:[`"']Cost[`"'],value:([A-Za-z0-9_$]+)/g, 'label:__t3UsageZh()?"费用":"Cost",value:$1');
+  out = out.replace(/label:[`"']Tokens[`"'],value:([A-Za-z0-9_$]+)/g, 'label:__t3UsageZh()?"Token":"Tokens",value:$1');
+  out = out.replace(/label:[`"']Per 1M tokens[`"'],value:/g, 'label:__t3UsageZh()?"每百万 Token 均价":"Per 1M tokens",value:');
+  out = out.replace(/label:[`"']Cache hit[`"'],value:/g, 'label:__t3UsageZh()?"缓存命中率":"Cache hit",value:');
+  out = out.replace(
+    /[`"']{2}:` · \$\{([A-Za-z0-9_$]+\([A-Za-z0-9_$.]+\))\} of cost`/g,
+    '"":(__t3UsageZh()?` · ${$1} 费用占比`:` · ${$1} of cost`)',
+  );
+  out = out.replace(
+    /\[([A-Za-z0-9_$]+\([A-Za-z0-9_$.]+\)),[`"'] tokens have no known price[`"']\]/g,
+    '[$1,__t3UsageZh()?" Token 暂无已知单价":" tokens have no known price"]',
+  );
+  out = out.replace(/children:[`"']Set price[`"']/g, 'children:__t3UsageZh()?"设置单价":"Set price"');
+  out = out.replace(/children:[`"']Custom model prices[`"']/g, 'children:__t3UsageZh()?"自定义模型单价":"Custom model prices"');
+  out = out.replace(
+    /children:[`"']Prices and mappings apply to all past and future usage on the environments you select\.[`"']/g,
+    'children:__t3UsageZh()?"自定义单价与模型映射将应用于所选环境的全部历史与未来用量估算。":"Prices and mappings apply to all past and future usage on the environments you select."',
+  );
+  out = out.replace(/children:[`"']Apply to[`"']/g, 'children:__t3UsageZh()?"应用于":"Apply to"');
+  out = out.replace(
+    /children:[`"']USD \/ million tokens[`"']/g,
+    'children:__t3UsageZh()?"USD / 百万 Token（按美元配置）":"USD / million tokens"',
+  );
+  out = out.replace(/children:[`"']Model ID[`"']/g, 'children:__t3UsageZh()?"模型 ID":"Model ID"');
+  out = out.replace(/children:[`"']Map to[`"']/g, 'children:__t3UsageZh()?"映射至":"Map to"');
+  out = out.replace(
+    /\?[`"']Saving…[`"']:([A-Za-z0-9_$.]+)>0\?[`"']Retry failed saves[`"']:[`"']Save changes[`"']/g,
+    '?(__t3UsageZh()?"保存中…":"Saving…"):$1>0?(__t3UsageZh()?"重试失败项":"Retry failed saves"):(__t3UsageZh()?"保存修改":"Save changes")',
+  );
+  out = out.replace(
+    /\?[`"']Discard pending changes[`"']:[`"']Discard changes[`"']/g,
+    '?(__t3UsageZh()?"放弃待定修改":"Discard pending changes"):(__t3UsageZh()?"放弃修改":"Discard changes")',
+  );
+
+  // 6. Build toolbar control renderer + reactive root key wrapper at module footer
+  const currButtonExpr =
+    tooltipRootIdent && tooltipTriggerIdent && tooltipPopupIdent
+      ? `(0,${jsxNs}.jsxs)(${tooltipRootIdent},{children:[(0,${jsxNs}.jsx)(${tooltipTriggerIdent},{render:(0,${jsxNs}.jsx)("span",{className:"inline-flex"}),children:__currSeg}),(0,${jsxNs}.jsx)(${tooltipPopupIdent},{side:"bottom",children:__fxTip})]})`
+      : `__currSeg`;
+
+  const helperFooter = `
+var __t3SavedEnvIds=null,__t3SavedBreakdown="model";
+function __t3UsageZh(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0}
+function __t3UsageCny(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isCny():!1}
+function __t3UsageRate(){return globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.getRate():7.25}
+function __t3UseSavedEnvIds(){
+  const [s,setS]=(0,${reactNs}.useState)(()=>__t3SavedEnvIds);
+  const update=(0,${reactNs}.useCallback)(v=>{
+    const next=typeof v==="function"?v(__t3SavedEnvIds):v;
+    __t3SavedEnvIds=next;
+    setS(next);
+  },[]);
+  return [s,update];
+}
+function __t3UseSavedBreakdown(){
+  const [s,setS]=(0,${reactNs}.useState)(()=>__t3SavedBreakdown);
+  const update=(0,${reactNs}.useCallback)(v=>{
+    const next=typeof v==="function"?v(__t3SavedBreakdown):v;
+    __t3SavedBreakdown=next;
+    setS(next);
+  },[]);
+  return [s,update];
+}
+function __t3RenderToolbarToggles(compact){
+  const isZh=__t3UsageZh();
+  const isCny=__t3UsageCny();
+  const rate=__t3UsageRate();
+  const __fxTip=isZh?\`切换人民币 / 美元实时换算（参考汇率 1 USD = \${rate} CNY）\`:\`Toggle CNY / USD conversion (Ref rate: 1 USD = \${rate} CNY)\`;
+  const __langTip=isZh?"切换中 / 英文界面（立即生效）":"Toggle Chinese / English UI (Instant)";
+  const __currSeg=(0,${jsxNs}.jsxs)(${toggleGroupIdent},{
+    "aria-label":isZh?"计价货币":"Currency",
+    variant:"segmented",
+    value:[isCny?"CNY":"USD"],
+    onValueChange:vals=>{
+      const cur=__t3UsageCny()?"CNY":"USD";
+      const next=vals[0]||(cur==="CNY"?"USD":"CNY");
+      globalThis.__t3QuotaUi?.setCurrency(next);
+    },
+    children:[
+      (0,${jsxNs}.jsx)(${toggleItemIdent},{value:"CNY",title:__fxTip,children:compact?"¥":"¥ CNY"},"CNY"),
+      (0,${jsxNs}.jsx)(${toggleItemIdent},{value:"USD",title:__fxTip,children:compact?"$":"$ USD"},"USD")
+    ]
+  });
+  const __langSeg=(0,${jsxNs}.jsxs)(${toggleGroupIdent},{
+    "aria-label":isZh?"界面语言":"Language",
+    variant:"segmented",
+    value:[isZh?"zh":"en"],
+    onValueChange:vals=>{
+      const cur=__t3UsageZh()?"zh":"en";
+      const next=vals[0]||(cur==="zh"?"en":"zh");
+      globalThis.__t3QuotaUi?.setLang(next);
+    },
+    children:[
+      (0,${jsxNs}.jsx)(${toggleItemIdent},{value:"zh",title:__langTip,children:"中"},"zh"),
+      (0,${jsxNs}.jsx)(${toggleItemIdent},{value:"en",title:__langTip,children:"EN"},"en")
+    ]
+  });
+  const __fxRateBtn=isCny?(0,${jsxNs}.jsx)("button",{
+    type:"button",
+    className:"t3-pin-bar-btn",
+    style:{fontVariantNumeric:"tabular-nums"},
+    title:isZh?\`点击自定义美元/人民币汇率（当前 1 USD = \${rate} CNY）\`:\`Click to edit USD/CNY rate (currently 1 USD = \${rate} CNY)\`,
+    onClick:ev=>{ev.stopPropagation();globalThis.__t3QuotaUi?.openFxRatePopover?.(ev.currentTarget)},
+    children:compact?\`¥\${rate}\`:\`1$=¥\${rate}\`
+  }):null;
+  const __cacheBtn=(0,${jsxNs}.jsx)("button",{
+    type:"button",
+    className:"t3-pin-bar-btn",
+    title:isZh?"预览并清理 macOS 磁盘缓存":"Preview & clean macOS disk cache",
+    onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),
+    children:isZh?"🧹 缓存":"🧹 Cache"
+  });
+  return (0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[${currButtonExpr},__fxRateBtn,__langSeg,__cacheBtn]});
+}
+`;
+
+  out = out.replace(
+    /var ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+);export\{\1 as component\};/,
+    (_, expVar, innerComp) => `${helperFooter}
+function __T3UsageRootWrapper(props){
+  const [snap,setSnap]=(0,${reactNs}.useState)(()=>({
+    lang:__t3UsageZh()?"zh":"en",
+    curr:__t3UsageCny()?"CNY":"USD",
+    rate:__t3UsageRate()
+  }));
+  (0,${reactNs}.useEffect)(()=>{
+    if(!globalThis.__t3QuotaUi?.subscribe)return;
+    return globalThis.__t3QuotaUi.subscribe(next=>{
+      setSnap({lang:next.lang,curr:next.currency,rate:next.rate});
+    });
+  },[]);
+  return (0,${jsxNs}.jsx)("div",{"data-quota-ui-managed":"true",className:"contents",children:(0,${jsxNs}.jsx)(${innerComp},{...props},\`\${snap.lang}:\${snap.curr}:\${snap.rate}\`)});
+}
+var ${expVar}=__T3UsageRootWrapper;export{${expVar} as component};`,
+  );
+
+  return out;
+}
+
+function patchModelPickerBundle(src) {
+  let out = src;
+
+  const entriesMatch = out.match(/\{searchInputRef:[A-Za-z0-9_$]+,keybindings:[A-Za-z0-9_$]+,modelOptionsByInstance:[A-Za-z0-9_$]+,instanceEntries:([A-Za-z0-9_$]+),/);
+  const entriesVar = entriesMatch ? entriesMatch[1] : null;
+
+  // Auto-heal v1.2.0 shadowed `e.instanceEntries` inside renderItem(e => ...)
+  if (entriesVar && out.includes("quotaEntry:e.instanceEntries?.find(")) {
+    out = out.replace(
+      /quotaEntry:e\.instanceEntries\?\.find\(/g,
+      () => `quotaEntry:${entriesVar}?.find(`,
+    );
+  }
+
+  // Auto-heal v1.2.1 Model Picker badge label to show `剩 72%` in zh (matching Stardust Red Box #1)
+  if (out.includes('children:q.remaining+"%"')) {
+    out = out.replace(
+      'children:q.remaining+"%"',
+      'children:(globalThis.__t3QuotaUi?.isZh?.()?"剩 ":"")+q.remaining+"%"',
+    );
+  }
+
+  // v1.4.3 Full 1:1 Red-Box-1 ProviderModelPicker structural transform (works on both fresh & already-patched bundles):
+  //   1) Move horizontal provider tabs (qt) BELOW search bar (tn) and ABOVE model list (St)
+  //   2) Turn EVERY provider icon tab into clean text pill (`常用 | Claude | Codex | AG1 | AG2 | Cursor | Grok`)
+  //   3) Switch Gt split container directly to vertical flex-col so V18 Starship slider ALWAYS sits INSIDE popover
+  //   4) Localize search placeholder `搜索模型…`
+  const applyV9ModelPickerStructure = (code) => {
+    let s = code;
+    // 1. Force vertical stack on Gt container holding [G, effortColumn]
+    s = s.replace(
+      /className:`flex h-86\.5 min-h-0 max-sm:h-auto max-sm:flex-col`/g,
+      'className:`flex flex-col h-auto min-h-0 gap-2`',
+    );
+    // 2. Move provider tabs (qt / vn) below search bar (tn / En): [qt, (0,Q.jsx)(U,{...,children:(0,Q.jsxs)(`div`,{className:Qt,children:[tn, ...
+    s = s.replace(
+      /"data-model-picker-content":`true`,children:\[([A-Za-z0-9_$]+),(\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{inline:!0,[\s\S]{0,700}?children:\(0,[A-Za-z0-9_$]+\.jsxs\)\(`div`,\{className:[A-Za-z0-9_$]+,children:\[([A-Za-z0-9_$]+),)/,
+      '"data-model-picker-content":`true`,children:[$2$1,',
+    );
+    // 3. Localize search box placeholder
+    s = s.replace(
+      /placeholder:`Search models\.\.\.`/g,
+      'placeholder:(globalThis.__t3QuotaUi?.isZh?.()?"搜索模型…":"Search models...")',
+    );
+    // 4. Turn Favorites icon tab into text `常用` / `Fav`
+    s = s.replace(
+      /children:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{className:`size-5 fill-current shrink-0`,"aria-hidden":!0\}\)/,
+      'children:(globalThis.__t3QuotaUi?.isZh?.()?"常用":"Fav")',
+    );
+    // 5. Turn EVERY provider tab button icon (`children:(0,Q.jsx)(we,{driverKind:t.driverKind,...})`) into clean text pill
+    s = s.replace(
+      /children:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:([A-Za-z0-9_$]+)\.driverKind,displayName:\3\.displayName,[\s\S]{0,360}?\}\)/,
+      'children:__t3MpShortTabName($3)',
+    );
+    s = s.replace(
+      /children:\(0,([A-Za-z0-9_$]+)\.jsxs\)\(\1\.Fragment,\{children:\[\(0,\1\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:([A-Za-z0-9_$]+)\.driverKind,[\s\S]{0,360}?\}\),\(0,\1\.jsx\)\(__T3MpProviderMini,\{entry:\3\}\)\]\}\)/,
+      'children:__t3MpShortTabName($3)',
+    );
+    if (!s.includes("function __t3MpShortTabName(")) {
+      s += `\nfunction __t3MpShortTabName(t){const n=String(t?.displayName||t?.driverKind||"");if(/antigravity/i.test(n)){const m=n.match(/\\d+/);return m?"AG"+m[0]:"AG1"}if(/claude/i.test(n)){const m=n.match(/\\d+/);return m?"Claude"+m[0]:"Claude"}if(/codex|openai/i.test(n))return"Codex";if(/gemini/i.test(n))return"Gemini";if(/grok|xai/i.test(n))return"Grok";if(/cursor/i.test(n))return"Cursor";return n.split(/\\s+/)[0].slice(0,10)}\n`;
+    }
+    return s;
+  };
+
+  if (out.includes("__T3MpQuotaBadge")) {
+    return applyV9ModelPickerStructure(out);
+  }
+
+  const reactMatch = out.match(/\(\s*0\s*,\s*([A-Za-z0-9_$]+)\.useState\s*\)\([`"'][`"']\)/);
+  const jsxMatch = out.match(/\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']div[`"'],\{className:[`"']flex shrink-0 items-center gap-1\.5[`"'],children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/);
+  if (!reactMatch || !jsxMatch || !entriesVar) return out;
+
+  const reactNs = reactMatch[1];
+  const jsxNs = jsxMatch[1];
+
+  // 1. Pass quotaEntry into Be (model row) inside Tt's renderItem (using outer `entriesVar`, not shadowed `e`)
+  out = out.replace(
+    /(\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{index:[A-Za-z0-9_$]+,slug:([A-Za-z0-9_$]+)\.slug,name:\2\.name,subProvider:\2\.subProvider,instanceId:\2\.instanceId,)/,
+    (_, prefix, itemVar) =>
+      `${prefix}quotaEntry:${entriesVar}?.find(__x=>__x.instanceId===${itemVar}.instanceId)??null,`,
+  );
+
+  // 2. Render vivid color-coded remaining % badge right next to the favorite star in Be
+  out = out.replace(
+    /let ([A-Za-z0-9_$]+);([A-Za-z0-9_$]+)\[(\d+)\]!==([A-Za-z0-9_$]+)\|\|\2\[(\d+)\]!==([A-Za-z0-9_$]+)\?\(\1=\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']div[`"'],\{className:[`"']flex shrink-0 items-center gap-1\.5[`"'],children:\[\4,\6\]\}\),\2\[\3\]=\4,\2\[\5\]=\6,\2\[(\d+)\]=\1\):\1=\2\[\8\];/,
+    (_, teV, tM, s1, rV, s2, zV, jNs) =>
+      `let ${teV};${teV}=(0,${jNs}.jsxs)("div",{className:"flex shrink-0 items-center gap-1.5",children:[(0,${jNs}.jsx)(__T3MpQuotaBadge,{entry:e.quotaEntry,modelSlug:e.slug}),${rV},${zV}]});`,
+  );
+
+  // 3. Add compact quota badge overlay on provider sidebar icons (qe)
+  out = out.replace(
+    /(let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\?([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\):([A-Za-z0-9_$]+)\?e\.getDisabledInstanceTooltip\?\.\(\5\)\?\?\5\.displayName:\5\.displayName,([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{[\s\S]{0,900}?children:\(0,\8\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:\5\.driverKind,[\s\S]{0,360}?\}\)\}\))/,
+    (full, _all, pVar, _nVar, _weFn, tVar, _iVar, _mVar, jNs) =>
+      full.replace(
+        new RegExp(`children:\\(0,${jNs.replace(/\$/g, "\\$")}\\.jsx\\)\\(([A-Za-z0-9_$]+),(\\{driverKind:${tVar.replace(/\$/g, "\\$")}\\.driverKind,[\\s\\S]{0,360}?\\})\\)`),
+        (_, iconComp, iconProps) =>
+          `children:(0,${jNs}.jsxs)(${jNs}.Fragment,{children:[(0,${jNs}.jsx)(${iconComp},${iconProps}),(0,${jNs}.jsx)(__T3MpProviderMini,{entry:${tVar}})]})`,
+      ),
+  );
+
+  out += `\nfunction __T3MpQuotaBadge({entry,modelSlug}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);const q=globalThis.__t3QuotaUi?.getProviderQuota?.(entry,modelSlug,Date.now());if(!q)return null;const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;return(0,${jsxNs}.jsx)("span",{className:"t3-mp-quota-badge t3-mp-quota-"+q.tone,title:q.tooltip,children:(zh?"剩 ":"")+q.remaining+"%"})}\nfunction __T3MpProviderMini({entry}){const q=globalThis.__t3QuotaUi?.getProviderQuota?.(entry,null,Date.now());if(!q)return null;return(0,${jsxNs}.jsx)("span",{className:"t3-mp-provider-pill t3-q-"+q.tone,title:q.tooltip,children:q.remaining})}\n`;
+
+  return applyV9ModelPickerStructure(out);
+}
+
+function patchChatTopbarBundle(src) {
+  let out = src;
+
+  const providersMatchV11 = out.match(
+    /usage:\{providerInstanceId:([A-Za-z0-9_$]+),(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:([A-Za-z0-9_$]+),sources:([^,}]+),contextWindow:([A-Za-z0-9_$]+)\}/,
+  );
+  const reactMatch = out.match(
+    /var [A-Za-z0-9_$]+=\(0,([A-Za-z0-9_$]+)\.memo\)\(function\([A-Za-z0-9_$]+\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{activeThreadEnvironmentId:/,
+  );
+
+  if (!providersMatchV11 || !reactMatch) return out;
+
+  const providerInstanceIdVar = providersMatchV11[1];
+  const providersVar = providersMatchV11[2];
+  const contextWindowVar = providersMatchV11[4];
+  const reactNs = reactMatch[1];
+
+  const jsxNsMatch = out.match(
+    /\(0,([A-Za-z0-9_$]+)\.jsx\)\([A-Za-z0-9_$]+,\{activeThreadEnvironmentId:[A-Za-z0-9_$]+\.environmentId,activeThreadId:[A-Za-z0-9_$]+\.id,/,
+  );
+  const jsxNs = jsxNsMatch ? jsxNsMatch[1] : null;
+
+  // 1. Liquid Glass Optical Lens Effort Slider + 1-click Permissions Switcher (rdev/liquid-glass-react refraction)
+  if (jsxNs) {
+    const monoSliderFn = `function __T3EffortSlider({options,selectedId,disabled,onPick}){const trackRef=(0,${reactNs}.useRef)(null);const dragRef=(0,${reactNs}.useRef)(!1);const[,setLangTick]=(0,${reactNs}.useState)(0);const[,setPermTick]=(0,${reactNs}.useState)(0);const[dragPct,setDragPct]=(0,${reactNs}.useState)(null);const count=Math.max(1,options.length);const foundIdx=options.findIndex(o=>o.id===selectedId);const selectedIndex=Math.max(0,foundIdx);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setLangTick(x=>x+1))},[]);(0,${reactNs}.useEffect)(()=>{const trig=document.querySelector("[data-composer-permissions-trigger]");if(!trig||typeof MutationObserver==="undefined")return;const obs=new MutationObserver(()=>setPermTick(x=>x+1));obs.observe(trig,{attributes:!0,childList:!0,characterData:!0,subtree:!0});return()=>obs.disconnect()},[]);if(count<2)return null;const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;const shortLbl=o=>{const id=String(o.id||o.label||"").toLowerCase();if(!zh)return o.label;if(id==="none"||id==="off")return"关";if(id==="minimal")return"极低";if(id==="low")return"低";if(id==="medium")return"中";if(id==="high")return"高";if(id==="xhigh")return"超高";if(id==="max"||id==="ultra")return"Max";return o.label};const activeOpt=options[selectedIndex]||options[0];const snapPct=Math.round(((selectedIndex+1)/count)*100);const minPct=(0.5/count)*100;const maxPct=((count-0.5)/count)*100;const snapThumbPct=Number((((selectedIndex+0.5)/count)*100).toFixed(2));const thumbPct=dragPct!==null?dragPct:snapThumbPct;const commit=idx=>{const opt=options[idx];if(!opt||disabled)return;if(opt.id!==selectedId)onPick(opt.id)};const fromClientX=cx=>{const rect=trackRef.current?.getBoundingClientRect();if(!rect||rect.width<=0)return{idx:selectedIndex,pct:snapThumbPct};const raw=Math.max(0,Math.min(1,(cx-rect.left)/rect.width));const idx=Math.min(count-1,Math.max(0,Math.floor(raw*count)));return{idx,pct:Math.max(minPct,Math.min(maxPct,raw*100))}};const permTrig=document.querySelector("[data-composer-permissions-trigger]");const curPermTxt=((permTrig?.getAttribute("aria-label")||permTrig?.textContent||"")).toLowerCase();const curPermId=/full|完全/.test(curPermTxt)?"full-access":/edit|编辑/.test(curPermTxt)?"auto-accept-edits":/supervised|ask|approval|监督|询问|审批/.test(curPermTxt)?"approval-required":"auto";const detents=[];for(let i=0;i<count;i++)detents.push(i);return(0,${jsxNs}.jsxs)("div",{"data-cosmic-effort-slider":"","data-mono-glass-effort":"true","data-quota-ui-managed":"true",className:disabled?"opacity-60":"",children:[(0,${jsxNs}.jsxs)("div",{"data-mono-eff-head":"",children:[(0,${jsxNs}.jsx)("span",{"data-mono-eff-lbl":"",children:zh?"推理强度":"Reasoning"}),(0,${jsxNs}.jsx)("span",{"data-mono-eff-val":"",children:shortLbl(activeOpt)+" · "+snapPct+"%"})]}),(0,${jsxNs}.jsxs)("div",{ref:trackRef,role:"slider",tabIndex:0,"aria-label":zh?"推理强度":"Reasoning effort","aria-valuemin":0,"aria-valuemax":count-1,"aria-valuenow":selectedIndex,"data-mono-slider-wrap":"","data-dragging":dragPct!==null?"true":"false",className:disabled?"pointer-events-none":"",onKeyDown:ev=>{if(disabled)return;if(ev.key==="ArrowLeft"||ev.key==="ArrowDown"){ev.preventDefault();commit(Math.max(0,selectedIndex-1))}else if(ev.key==="ArrowRight"||ev.key==="ArrowUp"){ev.preventDefault();commit(Math.min(count-1,selectedIndex+1))}},onPointerDown:ev=>{if(disabled||ev.button!==0)return;try{ev.currentTarget.setPointerCapture(ev.pointerId)}catch{}dragRef.current=!0;const{idx,pct}=fromClientX(ev.clientX);setDragPct(pct);commit(idx)},onPointerMove:ev=>{if(!dragRef.current||disabled)return;const{idx,pct}=fromClientX(ev.clientX);setDragPct(pct);commit(idx)},onPointerUp:ev=>{if(!dragRef.current)return;dragRef.current=!1;const{idx}=fromClientX(ev.clientX);setDragPct(null);commit(idx)},onPointerCancel:()=>{dragRef.current=!1;setDragPct(null)},children:[(0,${jsxNs}.jsxs)("div",{"data-mono-track":"",children:[(0,${jsxNs}.jsx)("div",{"data-mono-fill":"",style:{width:thumbPct+"%"}}),(0,${jsxNs}.jsx)("div",{"data-mono-detents":"",style:{gridTemplateColumns:"repeat("+count+",minmax(0,1fr))"},children:detents.map(i=>(0,${jsxNs}.jsx)("span",{},i))})]}),(0,${jsxNs}.jsxs)("div",{"data-lg-thumb":"",style:{left:thumbPct+"%"},"aria-hidden":!0,children:[(0,${jsxNs}.jsx)("span",{"data-lg-thumb-warp":""}),(0,${jsxNs}.jsx)("span",{"data-lg-thumb-sheen":""})]})]}),(0,${jsxNs}.jsx)("div",{"data-mono-steps":"",style:{gridTemplateColumns:"repeat("+count+",minmax(0,1fr))"},children:options.map((o,idx)=>(0,${jsxNs}.jsxs)("button",{type:"button",role:"radio","aria-checked":idx===selectedIndex,disabled,"data-effort-row":!0,"data-effort-level":!0,"data-passed":idx<=selectedIndex?"true":"false",tabIndex:idx===selectedIndex?0:-1,title:o.description||o.label,onClick:()=>commit(idx),children:[(0,${jsxNs}.jsx)("i",{"aria-hidden":!0}),(0,${jsxNs}.jsx)("span",{children:shortLbl(o)})]},o.id))}),(0,${jsxNs}.jsxs)("div",{"data-v9-perm-row":"",children:[(0,${jsxNs}.jsx)("span",{className:"shrink-0",children:zh?"权限":"Access"}),(0,${jsxNs}.jsx)("div",{"data-v9-perm-seg":"",role:"radiogroup",children:[{id:"full-access",zh:"完全",en:"Full",tz:"完全访问：免确认执行命令与编辑",te:"Full access: allow commands and edits without prompts"},{id:"auto",zh:"自动",en:"Auto",tz:"自动：常规操作由提供方自动批准",te:"Auto: provider approves routine actions"},{id:"auto-accept-edits",zh:"编辑",en:"Edits",tz:"自动接受编辑：自动批准文件编辑，其他操作仍询问",te:"Auto-accept edits: approve file edits, ask for other actions"},{id:"approval-required",zh:"审批",en:"Ask",tz:"受监督：执行命令和文件更改前均询问",te:"Supervised: ask before commands and file changes"}].map(pm=>{const active=pm.id===curPermId;return(0,${jsxNs}.jsx)("button",{type:"button","data-v9-perm-opt":"",role:"radio","aria-checked":active,title:zh?pm.tz:pm.te,onClick:ev=>{ev.stopPropagation();if(active)return;if(globalThis.__t3QuotaUi?.selectPermissionMode){globalThis.__t3QuotaUi.selectPermissionMode(pm.id,()=>setPermTick(x=>x+1));setTimeout(()=>setPermTick(x=>x+1),160)}else if(permTrig){permTrig.click()}},children:zh?pm.zh:pm.en},pm.id)})})]})]})}`;
+
+    if (out.includes("function __T3EffortSlider(")) {
+      out = out.replace(/function __T3EffortSlider\([\s\S]*?\}\n/, () => `${monoSliderFn}\n`);
+    } else {
+      const xrRegex = /([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\.map\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{label:\3\.label,selected:\3\.id===([A-Za-z0-9_$]+),tabStop:[A-Za-z0-9_$]+\?\3\.id===\7:\4===0,description:\3\.description,isDefault:\3\.isDefault,disabled:([A-Za-z0-9_$]+),onPick:\(\)=>([A-Za-z0-9_$]+)\.changeSelect\(([A-Za-z0-9_$]+)\.descriptor,\3\.id\)\},\3\.id\)\)/;
+      if (xrRegex.test(out)) {
+        out = out.replace(
+          xrRegex,
+          (full, fV, eOpts, _opt, _idx, jNs, _qR, selId, disV, traitsV, ctrlV) =>
+            `${fV}=${eOpts}.length>=2?(0,${jNs}.jsx)(__T3EffortSlider,{options:${eOpts},selectedId:${selId},disabled:${disV},onPick:__id=>${traitsV}.changeSelect(${ctrlV}.descriptor,__id)}):${full.slice(fV.length + 1)}`,
+        );
+        out += `\n${monoSliderFn}\n`;
+      }
+    }
+  }
+
+  // 2. Restrained Telemetry UI for v0.1.13+:
+  //    - Bottom Watch-Arc Telemetry Strip (Context bar + multi-provider Watch-Arc quota gauges)
+  //    - Right Sidebar Context Breakdown & multi-provider 20-Cell LED Fuel Matrix
+  if (jsxNs && !out.includes("function __T3ComposerTelemetryStrip(")) {
+    const watchArcHelpers = `function __T3WatchArc({remaining,tone,paceTone,size=15}){const r=5.6,c=2*Math.PI*r,l=Math.max(0,Math.min(100,Number.isFinite(remaining)?remaining:0)),off=c*(1-l/100),ang=((l/100)*360-90)*(Math.PI/180),cx=8+r*Math.cos(ang),cy=8+r*Math.sin(ang);const stroke=tone==="danger"?"#ef4444":(tone==="warn"||paceTone==="fast")?"#f59e0b":paceTone==="good"?"#10b981":"currentColor";return(0,${jsxNs}.jsxs)("svg",{width:size,height:size,viewBox:"0 0 16 16",fill:"none","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:"currentColor",strokeWidth:"1.9",opacity:"0.16"}),l>0?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:stroke,strokeWidth:"1.9",strokeLinecap:"round",strokeDasharray:c,strokeDashoffset:off,transform:"rotate(-90 8 8)"}),(0,${jsxNs}.jsx)("circle",{cx:cx,cy:cy,r:"1.5",fill:"var(--background)",stroke:"var(--foreground)",strokeWidth:"0.95"})]}):null]})}
+function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking,onCompact,compactDisabled}){const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);(0,${reactNs}.useEffect)(()=>{globalThis.__t3QuotaUi?.setCompactHandler?.(onCompact,Boolean(compactDisabled||isWorking));return()=>globalThis.__t3QuotaUi?.setCompactHandler?.(null,!1)},[onCompact,compactDisabled,isWorking]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effProviders=live?live.providers:providers;const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const driverSeen={};for(const p of orderedProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");driverSeen[dk]=(driverSeen[dk]||0)+1;const idx=driverSeen[dk],total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:usedPct+"%"}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"TTFT"}),(0,${jsxNs}.jsx)("span",{children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:g.remaining,tone:g.tone,paceTone:g.paceTone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:g.remaining+"%"})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)("span",{children:"⚠"}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
+function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeModel,model,Fallback}=props;const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u==="function")u()}},[]);const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(providers)?providers.filter(hasWins):[];const failProvs=Array.isArray(providers)?providers.filter(isProbeFail).sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1)):[];if(allQuotaProvs.length===0&&failProvs.length===0)return Fallback?(0,${jsxNs}.jsx)(Fallback,{...props}):null;const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));const cells=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"usage","data-quota-ui-managed":"true",children:[orderedProvs.map((prov,pIdx)=>{const isCur=prov.instanceId===providerInstanceId;const mdl=isCur?(activeModel||model||null):null;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(prov,mdl,isCur?2:1):{inline:[],sibling:[],all:[]};if(split.all.length===0)return null;const provTitle=prov?.displayName||prov?.driver||"";const mdlShort=mdl?String(mdl).split("/").pop():"";const planLabel=prov?.auth?.label||"";const headerText=mdlShort?provTitle+" · "+mdlShort:provTitle;return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:headerText,children:headerText}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:planLabel||(zh?"完整面板":"Limits")})]}),split.inline.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),used:Math.round(w.usedPercent),resetsInMs:null,timeRemaining:null,tone:"ok",paceTone:"neutral"};const ledCls=g.tone==="danger"?"t3-tel-led-danger":(g.tone==="warn"||g.paceTone==="fast")?"t3-tel-led-warn":g.paceTone==="good"?"t3-tel-led-ok":"t3-tel-led-neutral";const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);const resetTxt=g.resetsInMs!==null&&g.resetsInMs>0?(zh?(qApi.fmtDurLong(g.resetsInMs)+"后重置"):("resets in "+qApi.fmtDurLong(g.resetsInMs))):(zh?("已用 "+g.used+"%"):(g.used+"% used"));return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsxs)("div",{className:"flex min-w-0 items-center gap-1.5",children:[(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:g.remaining,tone:g.tone,paceTone:g.paceTone,size:18}),(0,${jsxNs}.jsx)("span",{className:"truncate text-xs font-medium text-foreground",children:lbl})]}),(0,${jsxNs}.jsx)("span",{className:"shrink-0 font-mono text-sm font-semibold "+(g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"text-foreground"),children:g.remaining+"%"})]}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-led-row","aria-hidden":!0,children:cells.map(i=>{const th=i*5,full=g.remaining>=th+5,half=!full&&g.remaining>th;return(0,${jsxNs}.jsx)("span",{className:"t3-tel-led-cell"+(full?" "+ledCls:half?" "+ledCls+" t3-tel-led-half":"")},i)})}),g.timeRemaining!==null?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-pace-track","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-bg"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-fill",style:{width:g.timeRemaining+"%"}}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-needle",style:{left:g.timeRemaining+"%"}})]}):null,(0,${jsxNs}.jsx)("div",{className:"flex items-center justify-between gap-2 text-2xs text-muted-foreground",children:(0,${jsxNs}.jsx)("span",{className:"truncate",children:resetTxt})})]},w.id||lbl)}),split.sibling.length>0?(0,${jsxNs}.jsxs)("div",{className:"mt-1 flex flex-col gap-1.5",children:[(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:zh?"其他模型配额池":"Other model pools"}),split.sibling.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok"};const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-sib-row",children:[(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",title:lbl,children:lbl}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-sib-bar",children:(0,${jsxNs}.jsx)("span",{style:{display:"block",height:"100%",borderRadius:"999px",width:Math.max(0,Math.min(100,g.remaining))+"%",background:g.tone==="danger"?"#ef4444":g.tone==="warn"?"#f59e0b":"color-mix(in oklab, var(--foreground) 72%, transparent)"}})}),(0,${jsxNs}.jsx)("span",{className:"text-right font-mono font-medium text-foreground",children:g.remaining+"%"})]},w.id||lbl)})]}):null]},prov.instanceId||prov.id||pIdx)}),failProvs.map((prov,pIdx)=>{const provTitle=prov?.displayName||prov?.driver||"";const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(prov.usageLimits?.unavailable,zh):{title:zh?"配额查询失败":"Quota probe failed",detail:String(prov.usageLimits?.unavailable?.message||"")};return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:provTitle,children:provTitle}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:zh?"完整面板":"Limits"})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-diag-card",children:[(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-title",children:"⚠ "+diag.title}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-detail",children:diag.detail})]})]},"fail:"+(prov.instanceId||prov.id||pIdx))})]})}
+function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeTelemetry?.(()=>setTick(x=>x+1));const u3=globalThis.__t3QuotaUi?.subscribeCompact?.(()=>setTick(x=>x+1));return()=>{if(typeof u1==="function")u1();if(typeof u2==="function")u2();if(typeof u3==="function")u3()}},[]);if(!usage)return null;const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const tel=qApi?.getThreadTelemetry?.(environmentId,threadId)||null;const cState=qApi?.getCompactState?.()||{available:!1,disabled:!0};const cs=qApi?.computeContextSplit?qApi.computeContextSplit(usage,tel):{maxTok:usage.maxTokens>0?usage.maxTokens:null,usedTok:usage.usedTokens||0,usedPct:null,lt:null,cachedTok:0,uncachedTok:usage.usedTokens||0,bufTok:0,freeTok:null,pct:()=>0,fmtPct:()=>""};const{maxTok,usedTok,usedPct,lt,cachedTok,uncachedTok,bufTok,freeTok,pct,fmtPct}=cs;const cachePct=tel?.sessionCacheHitPercent??lt?.cacheHitPercent??null;const latestMiss=lt&&lt.cacheHitPercent!==null?Math.max(0,Math.round(100-lt.cacheHitPercent)):null;const rows=[cachedTok>0?{cls:"t3-tel-ctx-seg-cached",lbl:zh?"已缓存上下文":"Cached context",val:qApi?.fmtCompactTok?.(cachedTok,!0),p:fmtPct(cachedTok)}:null,uncachedTok>0?{cls:"t3-tel-ctx-seg-uncached",lbl:zh?"未缓存上下文":"Uncached context",val:qApi?.fmtCompactTok?.(uncachedTok,!0),p:fmtPct(uncachedTok)}:null,bufTok>0?{cls:"t3-tel-ctx-seg-buf",lbl:zh?"自动压缩缓冲":"Autocompact buffer",val:qApi?.fmtCompactTok?.(bufTok,!0),p:fmtPct(bufTok)}:null,freeTok!==null?{cls:"",lbl:zh?"剩余空间":"Free space",val:qApi?.fmtCompactTok?.(freeTok,!0),p:fmtPct(freeTok)}:null].filter(Boolean);return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"context","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"上下文":"Context"}),cState.available?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-ctx-compact-btn"+(usedPct>=90?" is-danger":usedPct>=80?" is-urgent":""),disabled:cState.disabled,title:cState.disabled?(zh?"当前正在生成或暂不可压缩":"Unavailable while running"):(zh?"立即压缩当前会话上下文":"Compact current thread context"),onClick:()=>qApi?.triggerCompact?.(),children:zh?"一键压缩":"Compact"}):null]}),(0,${jsxNs}.jsxs)("div",{className:"flex items-baseline justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-sm font-semibold "+(usedPct>=90?"t3-q-danger":usedPct>=80?"t3-q-warn":"text-foreground"),children:usedPct!==null?(zh?"已用 "+usedPct+"%":usedPct+"% used"):(qApi?.fmtCompactTok?.(usedTok,!0)||"0")}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-xs text-muted-foreground",children:(qApi?.fmtCompactTok?.(usedTok,!0)||"0")+(maxTok?" / "+(qApi?.fmtCompactTok?.(maxTok,!0)||""):"")})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-bar",children:[cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:pct(cachedTok)+"%"}}):null,uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:pct(uncachedTok)+"%"}}):null,bufTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-buf",style:{width:pct(bufTok)+"%",marginLeft:"auto"}}):null]}),(0,${jsxNs}.jsx)("div",{className:"flex flex-col gap-1",children:rows.map((r,idx)=>(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-dot "+r.cls,style:r.cls?void 0:{background:"color-mix(in oklab, var(--foreground) 16%, transparent)"}}),(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",children:r.lbl}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-foreground font-medium",children:r.val}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-muted-foreground text-right",children:r.p})]},idx))}),cachePct!==null?(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 pt-0.5 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:zh?"提示词缓存":"Prompt cache"}),(0,${jsxNs}.jsxs)("span",{className:"font-mono text-2xs",children:[latestMiss!==null?(0,${jsxNs}.jsx)("span",{style:{color:"#f59e0b"},children:latestMiss+(zh?"% 未命中":"% miss")}):null,latestMiss!==null?(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground/50",children:" · "}):null,(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:(zh?"平均 ":"avg ")+Math.round(cachePct)+"%"})]})]}):null,tel&&(tel.turnCount>0||tel.toolCallCount>0)?(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:zh?(tel.turnCount+" 轮对话 · "+tel.toolCallCount+" 次工具"+(tel.skillCount>0?" · "+tel.skillCount+" 个技能":"")):(tel.turnCount+" turns · "+tel.toolCallCount+" tools"+(tel.skillCount>0?" · "+tel.skillCount+" skills":""))}) :null]})}`;
+
+    const rzHeadMatch = out.match(
+      /([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.memo\)\(function\(([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),[\s\S]{0,120}?\{composerDraftTarget:[A-Za-z0-9_$]+,[\s\S]{0,300}?routeThreadRef:([A-Za-z0-9_$]+),[\s\S]{0,300}?activeThread:([A-Za-z0-9_$]+),activeThreadRuns:([A-Za-z0-9_$]+),[\s\S]{0,220}?phase:([A-Za-z0-9_$]+),/,
+    );
+    const formEndMatch = out.match(
+      /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+\.Main,[\s\S]{0,650}?\}\)\}\)\}\))(\]\}\)\}\);)/,
+    );
+    const threadDetailMatch = out.match(/activeThreadRuns:([A-Za-z0-9_$]+)\?\.runs\?\?/);
+    const usageObjMatch = out.match(
+      /(usage:\{)(providerInstanceId:[A-Za-z0-9_$]+,(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:[A-Za-z0-9_$]+,sources:[^,}]+,contextWindow:[A-Za-z0-9_$]+\}\}\),?\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{threadKey:[A-Za-z0-9_$]+,environmentId:([A-Za-z0-9_$]+)\.environmentId)/,
+    );
+    if (rzHeadMatch && formEndMatch && threadDetailMatch) {
+      const [, rzCompName, rzPropsVar, routeRefVar, activeThreadVar, runsVar, phaseVar] = rzHeadMatch;
+      const threadDetailVar = threadDetailMatch[1];
+      const rzCallRe = new RegExp(
+        `\\(0,${jsxNs.replace(/\$/g, "\\$")}\\.jsx\\)\\(${rzCompName.replace(/\$/g, "\\$")},\\{canOperateThread:`,
+      );
+      if (rzCallRe.test(out)) {
+        // Publish live telemetry/context/provider state unconditionally BEFORE React Compiler's composer memo guard
+        // so __T3ComposerTelemetryStrip never gets stuck on cached props when only usage/context updates.
+        const rzMemoBlockRe = new RegExp(
+          `([,;]\\s*([A-Za-z0-9_$]+);)(?:t\\[\\d+\\]!==[\\s\\S]{0,2800}?\\?\\(\\2=[A-Za-z0-9_$]+\\?\\(0,${jsxNs.replace(/\$/g, "\\$")}\\.jsx\\)\\(${rzCompName.replace(/\$/g, "\\$")},\\{canOperateThread:[\\s\\S]{0,650}?routeThreadRef:([A-Za-z0-9_$]+),[\\s\\S]{0,220}?activeThread:([A-Za-z0-9_$]+),)`,
+        );
+        const rzMemoMatch = out.match(rzMemoBlockRe);
+        if (rzMemoMatch) {
+          const [, declPrefix, , parentRouteRef, parentActiveThread] = rzMemoMatch;
+          const repMatch = rzMemoMatch[0].match(/reportedModelSelection:([A-Za-z0-9_$]+),/);
+          const repExpr = repMatch ? `||${repMatch[1]}?.model` : "";
+          const livePubStmt = `globalThis.__t3QuotaUi?.publishComposerLive?.(${parentRouteRef},{threadDetail:${threadDetailVar},contextWindow:${contextWindowVar},providers:${providersVar},providerInstanceId:${providerInstanceIdVar},activeModel:${parentActiveThread}?.modelSelection?.model${repExpr}||null});`;
+          out = out.replace(
+            rzMemoMatch[0],
+            () => `${declPrefix}${livePubStmt}${rzMemoMatch[0].slice(declPrefix.length)}`,
+          );
+        }
+        out = out.replace(
+          rzCallRe,
+          () => `(0,${jsxNs}.jsx)(${rzCompName},{t3ThreadDetail:${threadDetailVar},t3ContextWindow:${contextWindowVar},t3Providers:${providersVar},t3ProviderInstanceId:${providerInstanceIdVar},canOperateThread:`,
+        );
+        // Place telemetry strip BELOW the composer surface (inside form children, after the div.relative composer card)
+        out = out.replace(
+          formEndMatch[0],
+          () => `${formEndMatch[1]},(0,${jsxNs}.jsx)(__T3ComposerTelemetryStrip,{threadRef:${routeRefVar},threadDetail:${rzPropsVar}.t3ThreadDetail,usage:${rzPropsVar}.t3ContextWindow,providers:${rzPropsVar}.t3Providers,providerInstanceId:${rzPropsVar}.t3ProviderInstanceId,activeModel:${activeThreadVar}?.modelSelection?.model||${rzPropsVar}.reportedModelSelection?.model||null,runs:${runsVar},activeThread:${activeThreadVar},isWorking:${phaseVar}==="running"||${phaseVar}==="connecting",onCompact:${rzPropsVar}.onCompactContext,compactDisabled:${rzPropsVar}.compactDisabled})${formEndMatch[2]}`,
+        );
+        // Attach activeModel to ChatView usage object so Right Sidebar knows active model pool (e.g. Gemini vs Claude)
+        if (usageObjMatch) {
+          const threadObjVar = usageObjMatch[3];
+          out = out.replace(
+            usageObjMatch[0],
+            () => `${usageObjMatch[1]}activeModel:${threadObjVar}?.modelSelection?.model??null,${usageObjMatch[2]}`,
+          );
+        }
+        // Upgrade Right Sidebar: Context Breakdown FIRST and 20-cell LED Fuel Matrix SECOND, while respecting native visibility toggles
+        out = out.replace(
+          /([A-Za-z0-9_$]+)\.usage\?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{\.\.\.([A-Za-z0-9_$]+)\.usage\}\):null,\1\.context&&\4\.usage\.contextWindow\?\(0,\2\.jsx\)\(([A-Za-z0-9_$]+),\{usage:\4\.usage\.contextWindow\}\):null/,
+          (_, visV, jNs, duComp, eArg, _ouComp) =>
+            `${visV}.context&&${eArg}.usage.contextWindow?(0,${jNs}.jsx)(__T3ContextBreakdownSidebar,{usage:${eArg}.usage.contextWindow,environmentId:${eArg}.environmentId,threadId:${eArg}.threadId}):null,${visV}.usage?(0,${jNs}.jsx)(__T3LedQuotaSidebar,{...${eArg}.usage,Fallback:${duComp}}):null`,
+        );
+        out += `\n${watchArcHelpers}\n`;
+      }
+    }
+  }
+
+  return out;
+}
+
+function patchTimelineTelemetryBundle(src) {
+  if (src.includes("__T3TurnTelemetryBadge") || src.includes("data-turn-telemetry")) return src;
+  let out = src;
+
+  const footerMatchV13 = out.match(
+    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{className:([A-Za-z0-9_$]+),projectedItem:([A-Za-z0-9_$]+),message:([A-Za-z0-9_$]+),showCopyButton:[A-Za-z0-9_$]+,copyStreaming:[A-Za-z0-9_$]+,alwaysVisible:[A-Za-z0-9_$]+\}=\2,[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==void 0&&[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.use\)\([A-Za-z0-9_$]+\),[\s\S]{0,220}?([A-Za-z0-9_$]+)\([`"']flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200[`"'],([A-Za-z0-9_$]+),\4\)[\s\S]{0,1200}?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{render:\(0,\11\.jsx\)\([`"']p[`"'],\{className:[`"']text-muted-foreground text-xs tabular-nums[`"']\}\),label:[\s\S]{1,120}?,children:[^}]+\}\)[\s\S]{0,420}?\(0,\11\.jsxs\)\([`"']div[`"'],\{className:([A-Za-z0-9_$]+),children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/,
+  );
+  if (!footerMatchV13) return src;
+
+  const [
+    fullMatch, , , , propClsVar, projVar, msgVar, ctxVar, reactNs, cnFn, opacityVar, jsxNs,
+    tipWrap, clsVar, c1, c2, c3, c4, c5,
+  ] = footerMatchV13;
+
+  // Keep action buttons (copy/fork/reply/timestamp) hover-only while keeping TTFT · t/s ALWAYS visible & right-aligned
+  const injected = fullMatch.replace(
+    `(0,${jsxNs}.jsxs)(\`div\`,{className:${clsVar},children:[${c1},${c2},${c3},${c4},${c5}]})`,
+    () => `(0,${jsxNs}.jsxs)("div",{className:${cnFn}("flex items-center gap-2 text-xs tabular-nums",${propClsVar}),children:[(0,${jsxNs}.jsxs)("div",{className:${cnFn}("flex items-center gap-2 transition-opacity duration-200",${opacityVar}),children:[${c1},${c2},${c3},${c4},${c5}]}),(0,${jsxNs}.jsx)(__T3TurnTelemetryBadge,{projectedItem:${projVar},message:${msgVar},threadRef:${ctxVar}?.threadRef})]})`,
+  );
+  if (injected === fullMatch) return src;
+  out = out.replace(fullMatch, () => injected);
+
+  const badgeLabelExpr = `(0,${jsxNs}.jsx)("div",{className:"grid min-w-44 grid-cols-[auto_1fr] gap-x-4 gap-y-1 px-0.5 py-0.5 text-xs tabular-nums",children:rows.map(([k,v],idx)=>(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:k}),(0,${jsxNs}.jsx)("span",{className:"text-right font-mono text-foreground",children:v})]},idx))})`;
+  const badgeChildrenArr = `[ttftStr?(0,${jsxNs}.jsxs)("span",{children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:"TTFT "}),ttftStr]}):null,ttftStr&&tpsCompact?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,tpsCompact?(0,${jsxNs}.jsx)("span",{children:tpsCompact}):(!ttftStr&&outStr?(0,${jsxNs}.jsx)("span",{children:outStr+" tok"}):null)]`;
+  const badgeReturn = `(0,${jsxNs}.jsx)(${tipWrap},{render:trig,side:"top",align:"end",label:${badgeLabelExpr},children:(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:${badgeChildrenArr}})})`;
+
+  const badgeComp = `function __T3TurnTelemetryBadge({projectedItem,message,threadRef}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const u1=globalThis.__t3QuotaUi?.subscribeTelemetry?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));return()=>{if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[]);if(!message||message.streaming)return null;const qApi=globalThis.__t3QuotaUi;const m=qApi?.getTurnTelemetry?.(threadRef,projectedItem?.item?.providerTurnId??null,message?.runId??null);if(!m)return null;const ttftStr=m.ttftMs!==null?qApi.fmtDurationMs(m.ttftMs):null;const tpsCompact=m.generationTps!==null?qApi.fmtTps(m.generationTps,!0):null;const tpsFull=m.generationTps!==null?qApi.fmtTps(m.generationTps,!1):null;const outStr=m.outputTokens!==null?qApi.fmtCompactTok(m.outputTokens,!0):null;const inStr=m.inputTokens!==null?qApi.fmtCompactTok(m.inputTokens,!0):null;if(!ttftStr&&!tpsCompact&&!outStr)return null;const zh=qApi?qApi.isZh():!0;const rows=[ttftStr?["TTFT",ttftStr]:null,m.firstAnswerMs!==null?[zh?"首屏回复":"First answer",qApi.fmtDurationMs(m.firstAnswerMs)]:null,tpsFull?[zh?"生成速度":"Gen speed",tpsFull]:null,m.endToEndTps!==null&&m.toolDurationMs!==null&&m.toolDurationMs>=100?[zh?"端到端速度":"End-to-end",qApi.fmtTps(m.endToEndTps,!1)]:null,outStr?[zh?"输出":"Output",outStr+(m.reasoningTokens>0?" ("+(zh?"推理 ":"reasoning ")+qApi.fmtCompactTok(m.reasoningTokens,!0)+")":"")]:null,inStr?[zh?"输入":"Input",inStr+(m.cachedInputTokens>0?" ("+(zh?"缓存 ":"cached ")+qApi.fmtCompactTok(m.cachedInputTokens,!0)+")":"")]:null,m.cacheHitPercent!==null?[zh?"提示词缓存":"Prompt cache",Math.round(m.cacheHitPercent)+"%"]:null,(m.generationDurationMs??m.totalDurationMs)!==null?[zh?"耗时":"Duration",qApi.fmtDurationMs(m.generationDurationMs??m.totalDurationMs)]:null,m.totalDurationMs!==null&&m.toolDurationMs!==null&&m.toolDurationMs>=100?[zh?"总耗时":"Wall time",qApi.fmtDurationMs(m.totalDurationMs)]:null].filter(Boolean);const trig=(0,${jsxNs}.jsx)("span",{"data-turn-telemetry":"true","data-quota-ui-managed":"true",className:"t3-turn-badge"});return${badgeReturn}}`;
+
+  out += `\n${badgeComp}\n`;
+  return out;
+}
+
+function patchMainLocaleBundle(src) {
+  if (src.includes("__t3NativeSetLocale")) return src;
+  return src.replace(
+    /(function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{if\(([A-Za-z0-9_$]+)\.catalogLocale!==\3\)return;[\s\S]{0,220}?document\.documentElement\.lang=\3;)([\s\S]{0,60}?\}\})(function ([A-Za-z0-9_$]+)\(\)\{\4=[A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\(\)\.language,[\s\S]{0,120}?\})function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{([A-Za-z0-9_$]+)\(\{language:\10\}\)\}function ([A-Za-z0-9_$]+)\(\)\{([A-Za-z0-9_$]+)\(\9\),([A-Za-z0-9_$]+)\(\7\),\7\(\)\}/,
+    (
+      _,
+      applyHead,
+      _applyFn,
+      langArg,
+      _curLangVar,
+      applyTail,
+      refreshFnBlock,
+      refreshFn,
+      getSettingsFn,
+      setLangFn,
+      setLangArg,
+      saveSettingsFn,
+      initFn,
+      rleFn,
+      subFn,
+    ) =>
+      `${applyHead}try{if((${langArg}==="zh"||${langArg}==="en")&&globalThis.__t3QuotaUi&&globalThis.__t3QuotaUi.getLang()!==${langArg}){window.localStorage.setItem("t3code:quota-ui-lang",${langArg});document.documentElement.dataset.quotaUiLang=${langArg};window.dispatchEvent(new CustomEvent("t3-quota-ui:change",{detail:{lang:${langArg},currency:globalThis.__t3QuotaUi.getCurrency(),rate:globalThis.__t3QuotaUi.getRate()}}))}}catch{}${applyTail}${refreshFnBlock}function ${setLangFn}(${setLangArg}){${saveSettingsFn}({language:${setLangArg}})}globalThis.__t3NativeSetLocale=${setLangFn};function ${initFn}(){${rleFn}(${setLangFn}),${subFn}(${refreshFn}),${refreshFn}();try{const __q=globalThis.__t3QuotaUi;if(__q){const __nativeLang=${getSettingsFn}().language;if(__nativeLang==="zh"||__nativeLang==="en"){if(__q.getLang()!==__nativeLang){window.localStorage.setItem("t3code:quota-ui-lang",__nativeLang);document.documentElement.dataset.quotaUiLang=__nativeLang}}else if((!__nativeLang||__nativeLang==="system")&&!window.localStorage.getItem("t3code:quota-ui-native-lang-seeded")){window.localStorage.setItem("t3code:quota-ui-native-lang-seeded","1");if(__q.getLang()==="zh")${setLangFn}("zh")}}}catch{}}`,
+  );
+}
+
+function patchPreviewPanelBundle(src) {
+  if (src.includes("__T3PreviewPinBtn")) return src;
+  let out = src;
+  const reactMatch = out.match(/var ([A-Za-z0-9_$]+)=e\(t\(\),1\)/) || out.match(/\(0,([A-Za-z0-9_$]+)\.useRef\)\(/);
+  const formMatch = out.match(
+    /onClick:e=>([A-Za-z0-9_$]+)\(e\.shiftKey\)[\s\S]{0,1600}?"data-surface-subheader":!0,children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/,
+  );
+  const jsxMatch = out.match(/\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']form[`"'],\{onSubmit:/);
+  if (!reactMatch || !formMatch || !jsxMatch) return src;
+  const reactNs = reactMatch[1];
+  const captureFn = formMatch[1];
+  const jsxNs = jsxMatch[1];
+
+  out = out.replace(
+    `children:[${formMatch[2]},${formMatch[3]},${formMatch[4]},${formMatch[5]},${formMatch[6]},${formMatch[7]},${formMatch[8]}]`,
+    () => `children:[${formMatch[2]},${formMatch[3]},${formMatch[4]},${formMatch[5]},${formMatch[6]},(0,${jsxNs}.jsx)(__T3PreviewPinBtn,{onCapture:${captureFn}}),${formMatch[7]},${formMatch[8]}]`,
+  );
+
+  out += `\nfunction __T3PreviewPinBtn({onCapture}){const[st,setSt]=(0,${reactNs}.useState)({active:!1,count:0});(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribePreviewPins)return;return globalThis.__t3QuotaUi.subscribePreviewPins(setSt)},[]);const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;return(0,${jsxNs}.jsxs)("div",{className:"inline-flex shrink-0 items-center gap-1","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-pin-bar-btn"+(st.active?" active":""),title:zh?"点击在预览页面扎图钉写修改意见":"Drop numbered pins on preview to annotate",onClick:ev=>globalThis.__t3QuotaUi?.togglePreviewPins?.(ev.currentTarget),children:zh?(st.active?"📌 退出批注":"📌 批注"):(st.active?"📌 Exit Pins":"📌 Pins")}),st.active?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-pin-bar-btn send",disabled:st.count===0,onClick:()=>globalThis.__t3QuotaUi?.sendPreviewPins?.(onCapture),children:zh?"发送 ("+st.count+")":"Send ("+st.count+")"}):null]})}\n`;
+  return out;
+}
+
+export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
+  const nowFn = typeof ctx?.nowMs === "function" ? ctx.nowMs : () => Date.now();
+  const safeText = (val, maxLen = 200) => {
+    const cleaned = String(val ?? "")
+      .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [redacted]")
+      .replace(/GOCS[P]X-[A-Za-z0-9_-]+/g, "[redacted-secret]")
+      .replace(/\bya29\.[A-Za-z0-9._-]+/g, "[redacted-access-token]")
+      .replace(/\b1\/\/[A-Za-z0-9._-]+/g, "[redacted-refresh-token]")
+      .replace(/\d{10,}-[a-z0-9]{10,}\.apps\.googleusercontent\.com/gi, "[redacted-client-id]")
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    return cleaned.length > maxLen ? cleaned.slice(0, maxLen - 1) + "…" : cleaned;
+  };
+  const shortErr = (err) => {
+    const name = err?.name && err.name !== "Error" ? err.name : "";
+    const code = err?.cause?.code || err?.code || "";
+    const msg = err?.message || String(err || "unknown error");
+    const parts = [name, code ? "(" + code + ")" : "", msg].filter(Boolean);
+    return safeText(parts.join(" "), 120) || "unknown error";
+  };
+  const emitDiag = (info) => {
+    try {
+      if (typeof ctx?.onDiag === "function") ctx.onDiag(info);
+    } catch {}
+  };
+  const makeUnavailable = (stage, detail, reason = "probeFailed", extra = null) => {
+    const msg = safeText("[agy-quota:" + stage + "] " + (detail || stage), 260) || ("[agy-quota:" + stage + "]");
+    const out = {
+      checkedAt: new Date(nowFn()).toISOString(),
+      windows: [],
+      unavailable: { reason, message: msg },
+    };
+    emitDiag({ ok: false, stage, reason, message: msg, ...(extra || {}) });
+    return out;
+  };
+
+  try {
+    const authType = ctx?.authType;
+    if (authType === "gemini-api-key" || authType === "agent-platform") {
+      return makeUnavailable(
+        "unsupported-auth",
+        "Auth method " + authType + " does not provide Google subscription quota",
+        "unsupported",
+      );
+    }
+    const profDir = ctx?.profileDirectory;
+    if (!profDir) {
+      return makeUnavailable("no-profile-dir", "profileDirectory is missing");
+    }
+    const __fs = ctx?.fs || process.getBuiltinModule("node:fs");
+    const __p = ctx?.path || process.getBuiltinModule("node:path");
+    const __cp = ctx?.cp || process.getBuiltinModule("node:child_process");
+    const __fetch = ctx?.fetchImpl || globalThis.fetch;
+    const __platform = ctx?.platform || process.platform;
+    const __arch = ctx?.arch || process.arch;
+    const caches = ctx?.caches || { tok: null, proj: null, meta: null };
+    const timeoutMs = Number.isFinite(ctx?.timeoutMs) ? ctx.timeoutMs : 8000;
+
+    const isLikelyCid = (id) =>
+      typeof id === "string" && id.trim().length > 25 && id.trim().endsWith(".apps.googleusercontent.com");
+    const isLikelySec = (s) =>
+      typeof s === "string" && s.trim().length >= 16 && s.trim().length <= 128 && !/\s/.test(s.trim());
+    const isStrictBinSec = (s) => typeof s === "string" && s.length === 35 && /^GOCS[P]X-[A-Za-z0-9_-]{28}$/.test(s);
+
+    const acpDir = __p.join(profDir, "antigravity-acp");
+    const tokenPath = __p.join(acpDir, "acp_token.json");
+    const oauthPath = __p.join(acpDir, "antigravity-oauth-token");
+    const srcNotes = [];
+    let tok = null;
+    let oauthParsed = null;
+
+    if (__fs.existsSync(tokenPath)) {
+      try {
+        tok = JSON.parse(__fs.readFileSync(tokenPath, "utf8"));
+        const keys = tok && typeof tok === "object" ? Object.keys(tok).slice(0, 8) : [];
+        srcNotes.push("acp_token.json=ok(keys:" + keys.join(",") + ")");
+      } catch (err) {
+        srcNotes.push("acp_token.json=parse-err(" + shortErr(err) + ")");
+      }
+    } else {
+      srcNotes.push("acp_token.json=missing");
+    }
+
+    let refresh = tok?.refresh_token || tok?.token?.refresh_token || null;
+    let refreshSource = refresh ? "acp_token.json" : "";
+    const tokProjectId = tok?.project_id || tok?.projectId || null;
+
+    if (__fs.existsSync(oauthPath)) {
+      try {
+        oauthParsed = JSON.parse(__fs.readFileSync(oauthPath, "utf8"));
+        const keys = oauthParsed && typeof oauthParsed === "object" ? Object.keys(oauthParsed).slice(0, 8) : [];
+        srcNotes.push("antigravity-oauth-token=ok(keys:" + keys.join(",") + ")");
+        if (!refresh) {
+          refresh = oauthParsed?.token?.refresh_token || oauthParsed?.refresh_token || null;
+          if (refresh) refreshSource = "antigravity-oauth-token";
+        }
+      } catch (err) {
+        srcNotes.push("antigravity-oauth-token=parse-err(" + shortErr(err) + ")");
+      }
+    } else {
+      srcNotes.push("antigravity-oauth-token=missing");
+    }
+
+    if (!refresh && __platform === "darwin" && __cp?.execFileSync) {
+      try {
+        const kc = __cp
+          .execFileSync("security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+          })
+          .trim();
+        const jsonStr = kc.startsWith("go-keyring-base64:")
+          ? Buffer.from(kc.slice(18), "base64").toString("utf8")
+          : kc;
+        const parsed = JSON.parse(jsonStr);
+        refresh = parsed?.token?.refresh_token || parsed?.refresh_token || null;
+        if (refresh) refreshSource = "keychain";
+        srcNotes.push(refresh ? "keychain=ok" : "keychain=no-refresh");
+      } catch {
+        srcNotes.push("keychain=unavailable");
+      }
+    }
+
+    if (!refresh) {
+      return makeUnavailable("no-refresh-token", "No OAuth refresh_token (" + srcNotes.join("; ") + ")");
+    }
+
+    const candidates = [];
+    const seenCand = new Set();
+    const addCandidate = (id, s, src) => {
+      if (!isLikelyCid(id) || !isLikelySec(s)) return;
+      const cidTrim = id.trim();
+      const secTrim = s.trim();
+      const key = cidTrim + "::" + secTrim;
+      if (seenCand.has(key)) return;
+      seenCand.add(key);
+      candidates.push({ id: cidTrim, s: secTrim, src });
+    };
+
+    if (caches.meta?.id && caches.meta?.s) {
+      addCandidate(caches.meta.id, caches.meta.s, "cache");
+    }
+    const tokHasClient = isLikelyCid(tok?.client_id) && isLikelySec(tok?.client_secret);
+    if (tokHasClient) addCandidate(tok.client_id, tok.client_secret, "acp_token");
+    if (isLikelyCid(oauthParsed?.client_id) && isLikelySec(oauthParsed?.client_secret)) {
+      addCandidate(oauthParsed.client_id, oauthParsed.client_secret, "oauth_file");
+    }
+
+    let binScanned = false;
+    const binStats = { found: false, cids: 0, secs: 0 };
+    const scanBinaryCandidates = () => {
+      if (binScanned) return;
+      binScanned = true;
+      try {
+        const toolsRoot = ctx?.toolsRoot || __p.resolve(profDir, "../../../..", "tools", "antigravity-acp");
+        const binPaths = [];
+        const seenPath = new Set();
+        const pushBin = (fp) => {
+          if (!fp || seenPath.has(fp)) return;
+          try {
+            if (__fs.existsSync(fp) && __fs.statSync(fp).isFile()) {
+              seenPath.add(fp);
+              binPaths.push(fp);
+            }
+          } catch {}
+        };
+        const platDir = __p.join(toolsRoot, __platform + "-" + __arch);
+        const activeJsonPath = __p.join(platDir, "active.json");
+        try {
+          if (__fs.existsSync(activeJsonPath)) {
+            const act = JSON.parse(__fs.readFileSync(activeJsonPath, "utf8"));
+            if (act?.releaseId) {
+              pushBin(__p.join(platDir, "versions", String(act.releaseId), "antigravity"));
+              pushBin(__p.join(platDir, "versions", String(act.releaseId), "antigravity.exe"));
+            }
+          }
+        } catch {}
+        const stack = [toolsRoot];
+        while (stack.length > 0 && binPaths.length < 4) {
+          const cur = stack.pop();
+          let ents;
+          try {
+            ents = __fs.readdirSync(cur, { withFileTypes: true });
+          } catch {
+            continue;
+          }
+          for (const ent of ents) {
+            const full = __p.join(cur, ent.name);
+            if (ent.isDirectory()) stack.push(full);
+            else if (ent.name === "antigravity" || ent.name === "antigravity.exe") pushBin(full);
+          }
+        }
+        const cidRe = /\d{10,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com/g;
+        const secRe = /GOCS[P]X-[A-Za-z0-9_-]{28}/g;
+        for (const bp of binPaths) {
+          binStats.found = true;
+          const bin = __fs.readFileSync(bp, "latin1");
+          const cidHits = [];
+          const secHits = [];
+          let m;
+          while ((m = cidRe.exec(bin)) !== null) cidHits.push({ val: m[0], idx: m.index });
+          while ((m = secRe.exec(bin)) !== null) {
+            if (isStrictBinSec(m[0])) secHits.push({ val: m[0], idx: m.index });
+          }
+          const uniqCids = [...new Set(cidHits.map((x) => x.val))];
+          const uniqSecs = [...new Set(secHits.map((x) => x.val))];
+          binStats.cids = Math.max(binStats.cids, uniqCids.length);
+          binStats.secs = Math.max(binStats.secs, uniqSecs.length);
+          if (uniqCids.length === 0 || uniqSecs.length === 0) continue;
+
+          // Prioritize non-8843549 client IDs first, then 8843549 as fallback, pairing with nearest secret in binary
+          const orderedCidHits = cidHits.slice().sort((a, b) => {
+            const ap = a.val.startsWith("8843549") ? 1 : 0;
+            const bp2 = b.val.startsWith("8843549") ? 1 : 0;
+            return ap - bp2;
+          });
+          let addedFromBin = 0;
+          for (const ch of orderedCidHits) {
+            if (addedFromBin >= 6) break;
+            let bestSec = null;
+            let bestDist = Infinity;
+            for (const sh of secHits) {
+              const d = Math.abs(sh.idx - ch.idx);
+              if (d < bestDist && d <= 4096) {
+                bestDist = d;
+                bestSec = sh.val;
+              }
+            }
+            if (bestSec) {
+              const beforeLen = candidates.length;
+              addCandidate(ch.val, bestSec, "binary-near");
+              if (candidates.length > beforeLen) addedFromBin += 1;
+            }
+          }
+          // Index-aligned fallback when constants are placed farther apart
+          const orderedUniqCids = uniqCids
+            .filter((x) => !x.startsWith("8843549"))
+            .concat(uniqCids.filter((x) => x.startsWith("8843549")));
+          for (let i = 0; i < Math.min(orderedUniqCids.length, uniqSecs.length) && addedFromBin < 6; i += 1) {
+            const beforeLen = candidates.length;
+            addCandidate(orderedUniqCids[i], uniqSecs[i], "binary-idx");
+            if (candidates.length > beforeLen) addedFromBin += 1;
+          }
+          if (addedFromBin > 0) break;
+        }
+      } catch {}
+    };
+
+    if (candidates.length === 0) scanBinaryCandidates();
+    if (candidates.length === 0) {
+      return makeUnavailable(
+        "no-oauth-client",
+        "refresh_token from " +
+          refreshSource +
+          " but no OAuth client_id/secret found (tokenFileClient=" +
+          (tokHasClient ? "yes" : "no") +
+          ", binFound=" +
+          binStats.found +
+          ", binCids=" +
+          binStats.cids +
+          ", binSecs=" +
+          binStats.secs +
+          ")",
+      );
+    }
+
+    let accessToken = null;
+    if (caches.tok && caches.tok.refresh === refresh && caches.tok.expiresAt > nowFn() + 120000) {
+      accessToken = caches.tok.accessToken;
+    } else {
+      let lastOauthErr = "";
+      let tried = 0;
+      for (let i = 0; i < candidates.length; i += 1) {
+        const cand = candidates[i];
+        tried += 1;
+        let rTok;
+        try {
+          rTok = await __fetch("https://oauth2.googleapis.com/token", {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              client_id: cand.id,
+              client_secret: cand.s,
+              refresh_token: refresh,
+              grant_type: "refresh_token",
+            }),
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+        } catch (err) {
+          return makeUnavailable(
+            "oauth-token-network",
+            "POST oauth2.googleapis.com/token failed (" + cand.src + "): " + shortErr(err),
+          );
+        }
+        let jTok = null;
+        try {
+          jTok = await rTok.json();
+        } catch {}
+        if (!rTok.ok) {
+          const errCode = jTok?.error ? String(jTok.error) : "";
+          const errDesc = jTok?.error_description ? String(jTok.error_description) : "";
+          lastOauthErr =
+            "HTTP " + rTok.status + (errCode ? " " + errCode : "") + (errDesc ? ": " + safeText(errDesc, 80) : "") + " (src=" + cand.src + ")";
+          const retryableClient =
+            errCode === "invalid_client" || errCode === "unauthorized_client" || rTok.status === 401;
+          if (retryableClient) {
+            if (i === candidates.length - 1 && !binScanned) scanBinaryCandidates();
+            continue;
+          }
+          return makeUnavailable("oauth-token-http", lastOauthErr);
+        }
+        if (!jTok?.access_token) {
+          const keys = jTok && typeof jTok === "object" ? Object.keys(jTok).slice(0, 6).join(",") : "none";
+          return makeUnavailable("oauth-token-http", "HTTP 200 missing access_token (keys=" + keys + ")");
+        }
+        accessToken = jTok.access_token;
+        caches.tok = {
+          refresh,
+          accessToken,
+          expiresAt: nowFn() + Math.max(300, Number(jTok.expires_in) || 3600) * 1000,
+        };
+        caches.meta = { id: cand.id, s: cand.s };
+        break;
+      }
+      if (!accessToken) {
+        return makeUnavailable(
+          "oauth-token-http",
+          "Token refresh failed across " + tried + " client candidate(s): " + (lastOauthErr || "unknown"),
+        );
+      }
+    }
+
+    const hosts = [
+      { name: "daily-sandbox", url: "https://daily-cloudcode-pa.sandbox.googleapis.com" },
+      { name: "prod", url: "https://cloudcode-pa.googleapis.com" },
+    ];
+    const hdrs = {
+      Authorization: "Bearer " + accessToken,
+      "Content-Type": "application/json",
+      "User-Agent": "antigravity/1.15.8 " + __platform + "/" + __arch,
+    };
+    let fm = null;
+    let fmHost = "";
+    let sawEmpty200 = false;
+    let empty200Keys = [];
+    const hostTraces = [];
+
+    for (const host of hosts) {
+      let lcTrace = "";
+      let fmTrace = "";
+      try {
+        let proj =
+          caches.proj && caches.proj.host === host.url && caches.proj.refresh === refresh
+            ? caches.proj.proj
+            : tokProjectId;
+        if (proj) {
+          lcTrace = caches.proj && caches.proj.host === host.url ? "cached" : "tok";
+        } else {
+          try {
+            const rLc = await __fetch(host.url + "/v1internal:loadCodeAssist", {
+              method: "POST",
+              headers: hdrs,
+              body: JSON.stringify({ metadata: { ideType: "ANTIGRAVITY" } }),
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            if (rLc.ok) {
+              const lc = await rLc.json().catch(() => null);
+              proj =
+                typeof lc?.cloudaicompanionProject === "string"
+                  ? lc.cloudaicompanionProject
+                  : lc?.cloudaicompanionProject?.id || null;
+              if (proj) caches.proj = { host: host.url, refresh, proj };
+              lcTrace = "200(proj=" + (proj ? "yes" : "no") + ")";
+            } else {
+              lcTrace = "HTTP" + rLc.status;
+            }
+          } catch (err) {
+            lcTrace = "net:" + shortErr(err);
+          }
+        }
+
+        const rFm = await __fetch(host.url + "/v1internal:fetchAvailableModels", {
+          method: "POST",
+          headers: hdrs,
+          body: JSON.stringify(proj ? { project: proj } : {}),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!rFm.ok) {
+          let errHint = "";
+          try {
+            const ej = await rFm.json();
+            errHint = ej?.error?.status || ej?.error?.message || "";
+          } catch {}
+          fmTrace = "HTTP" + rFm.status + (errHint ? "(" + safeText(errHint, 40) + ")" : "");
+          hostTraces.push(host.name + "[lc=" + lcTrace + ",fm=" + fmTrace + "]");
+          continue;
+        }
+        const body = await rFm.json().catch(() => null);
+        const modelCount = body?.models && typeof body.models === "object" ? Object.keys(body.models).length : 0;
+        if (modelCount > 0) {
+          fm = body;
+          fmHost = host.name;
+          fmTrace = "200(models=" + modelCount + ")";
+          hostTraces.push(host.name + "[lc=" + lcTrace + ",fm=" + fmTrace + "]");
+          break;
+        }
+        sawEmpty200 = true;
+        empty200Keys = body && typeof body === "object" ? Object.keys(body).slice(0, 6) : [];
+        fmTrace = "200(models=0)";
+        hostTraces.push(host.name + "[lc=" + lcTrace + ",fm=" + fmTrace + "]");
+      } catch (err) {
+        fmTrace = "net:" + shortErr(err);
+        hostTraces.push(host.name + "[lc=" + (lcTrace || "skip") + ",fm=" + fmTrace + "]");
+      }
+    }
+
+    if (!fm || !fm.models) {
+      if (sawEmpty200) {
+        return makeUnavailable(
+          "empty-models",
+          "fetchAvailableModels returned 0 models (" +
+            hostTraces.join("; ") +
+            (empty200Keys.length ? "; keys=[" + empty200Keys.join(",") + "]" : "") +
+            ")",
+        );
+      }
+      return makeUnavailable("cloudcode-api-error", "Cloud Code API failed (" + hostTraces.join("; ") + ")");
+    }
+
+    const stats = {
+      nonTab: 0,
+      withQuotaInfo: 0,
+      withRemaining: 0,
+      withResetTime: 0,
+      missingRemainingOnly: 0,
+      missingResetOnly: 0,
+      missingBoth: 0,
+    };
+    const sampleSlugs = [];
+    const sampleQuotaKeys = new Set();
+    const parsedItems = [];
+
+    for (const [rawSlug, info] of Object.entries(fm.models)) {
+      const slug = String(rawSlug || "").replace(/^models\//i, "");
+      const low = slug.toLowerCase();
+      if (!low || low.startsWith("tab_")) continue;
+      stats.nonTab += 1;
+      if (sampleSlugs.length < 3) sampleSlugs.push(slug);
+      const qi = info?.quotaInfo || info?.quota_info || null;
+      if (!qi || typeof qi !== "object") continue;
+      stats.withQuotaInfo += 1;
+      for (const k of Object.keys(qi)) {
+        if (sampleQuotaKeys.size < 6) sampleQuotaKeys.add(k);
+      }
+      const rawRem = qi.remainingFraction !== undefined ? qi.remainingFraction : qi.remaining_fraction;
+      const rawReset = qi.resetTime !== undefined ? qi.resetTime : qi.reset_time;
+      const numRem = rawRem !== undefined && rawRem !== null && rawRem !== "" ? Number(rawRem) : NaN;
+      const hasRem = Number.isFinite(numRem);
+      const resetMs = rawReset ? Date.parse(String(rawReset)) : NaN;
+      const hasReset = Number.isFinite(resetMs);
+      if (hasRem) stats.withRemaining += 1;
+      if (hasReset) stats.withResetTime += 1;
+      if (hasRem && !hasReset) stats.missingResetOnly += 1;
+      else if (!hasRem && hasReset) stats.missingRemainingOnly += 1;
+      else if (!hasRem && !hasReset) stats.missingBoth += 1;
+      parsedItems.push({
+        slug,
+        low,
+        displayName: String(info?.displayName || info?.display_name || info?.model || ""),
+        hasRem,
+        rem: hasRem ? Math.max(0, Math.min(1, numRem)) : null,
+        hasReset,
+        resetIso: hasReset ? new Date(resetMs).toISOString() : void 0,
+      });
+    }
+
+    if (stats.withQuotaInfo === 0) {
+      return makeUnavailable(
+        "no-quota-info",
+        "host=" + fmHost + " models=" + stats.nonTab + ": 0 models contain quotaInfo (sample=" + sampleSlugs.join(",") + ")",
+        "probeFailed",
+        { host: fmHost, stats, hostTraces },
+      );
+    }
+
+    // Plan A: if ZERO models returned remainingFraction, do not fabricate 0% — report exact field counts
+    if (stats.withRemaining === 0) {
+      return makeUnavailable(
+        "missing-quota-fields",
+        "host=" +
+          fmHost +
+          " models=" +
+          stats.nonTab +
+          ": quotaInfo=" +
+          stats.withQuotaInfo +
+          ", remainingFraction=0, resetTime=" +
+          stats.withResetTime +
+          " (missingRemainingOnly=" +
+          stats.missingRemainingOnly +
+          ", missingBoth=" +
+          stats.missingBoth +
+          ", keys=[" +
+          [...sampleQuotaKeys].join(",") +
+          "])",
+        "probeFailed",
+        { host: fmHost, stats, hostTraces },
+      );
+    }
+
+    const pickLowest = (entries) => {
+      if (!entries.length) return null;
+      let best = null;
+      for (const item of entries) {
+        const rem = Number(item.rem);
+        if (!Number.isFinite(rem)) continue;
+        if (!best || rem < best.rem) best = item;
+      }
+      return best;
+    };
+
+    const geminiPro = [];
+    const geminiFlash = [];
+    const geminiAll = [];
+    const claudeAll = [];
+    const gptAll = [];
+    const unmatchedSamples = [];
+
+    for (const item of parsedItems) {
+      // Plan A: when response DOES emit remainingFraction on other models, resetTime-only implies proto3 zero-omission (0%)
+      let effRem = item.rem;
+      if (!item.hasRem) {
+        if (!item.hasReset) continue;
+        effRem = 0;
+      }
+      const rec = { slug: item.slug, rem: effRem, resetIso: item.resetIso };
+      const low = item.low;
+      const dispLow = item.displayName.toLowerCase();
+      if (low.startsWith("gemini-") || /\bgemini\b/.test(dispLow)) {
+        geminiAll.push(rec);
+        if (/(?:pro|neon|argon|carbon|hydrogen|ultra)/.test(low + " " + dispLow)) geminiPro.push(rec);
+        else geminiFlash.push(rec);
+      } else if (low.startsWith("claude-") || /\bclaude\b/.test(dispLow)) {
+        claudeAll.push(rec);
+      } else if (low.startsWith("gpt-") || /\bgpt\b/.test(dispLow)) {
+        gptAll.push(rec);
+      } else if (unmatchedSamples.length < 3) {
+        unmatchedSamples.push(item.slug + (item.displayName ? "(" + safeText(item.displayName, 24) + ")" : ""));
+      }
+    }
+
+    const toWin = (id, label, rec) => {
+      const win = {
+        id,
+        kind: "session",
+        label,
+        usedPercent: Math.max(0, Math.min(100, Math.round((1 - rec.rem) * 1000) / 10)),
+        windowDurationMins: 300,
+      };
+      if (rec.resetIso) win.resetsAt = rec.resetIso;
+      return win;
+    };
+
+    const windows = [];
+    const gp = pickLowest(geminiPro);
+    const gf = pickLowest(geminiFlash);
+    if (gp && gf && (Math.abs(gp.rem - gf.rem) > 0.005 || gp.resetIso !== gf.resetIso)) {
+      windows.push(toWin("gemini-pro-session", "Gemini Pro", gp));
+      windows.push(toWin("gemini-flash-session", "Gemini Flash", gf));
+    } else {
+      const ga = pickLowest(geminiAll);
+      if (ga) windows.push(toWin("gemini-session", "Gemini", ga));
+    }
+    const ca = pickLowest(claudeAll);
+    if (ca) windows.push(toWin("claude-session", "Claude", ca));
+    const ga3 = pickLowest(gptAll);
+    if (ga3 && (!ca || Math.abs(ga3.rem - ca.rem) > 0.005 || ga3.resetIso !== ca.resetIso)) {
+      windows.push(toWin("gpt-session", "GPT", ga3));
+    }
+
+    if (windows.length === 0) {
+      return makeUnavailable(
+        "unmatched-model-slugs",
+        "host=" +
+          fmHost +
+          " models=" +
+          stats.nonTab +
+          ": remainingFraction=" +
+          stats.withRemaining +
+          ", 0 matched gemini/claude/gpt (sample=" +
+          unmatchedSamples.join(",") +
+          ")",
+        "probeFailed",
+        { host: fmHost, stats, hostTraces },
+      );
+    }
+
+    const result = { checkedAt: new Date(nowFn()).toISOString(), windows };
+    emitDiag({ ok: true, stage: "ok", host: fmHost, stats, hostTraces, windows });
+    return result;
+  } catch (err) {
+    return makeUnavailable("unexpected-error", shortErr(err));
+  }
+}
+
+function patchServerBundle(src) {
+  let out = src;
+
+  // 1. Surface custom Claude API endpoints cleanly in Usage -> Limits
+  if (!out.includes('id: "custom_api"')) {
+    out = out.replace(
+      /usageLimits:\s*resetCredits\s*\?\s*\{\s*\.\.\.usageLimits,\s*resetCredits\s*\}\s*:\s*usageLimits/g,
+      `usageLimits: resetCredits ? { ...usageLimits, resetCredits } : (customApiEndpoint && usageLimits.unavailable ? { checkedAt: usageCheckedAt, windows: [{ id: "custom_api", kind: "other", label: endpoint ? "API · " + endpoint.replace(/^https?:\\/\\//, "") : "Custom API", usedPercent: 0 }] } : usageLimits)`,
+    );
+  }
+
+  // 2. Per-instance Antigravity OAuth file isolation on macOS:
+  //    - Only pass SSH_CONNECTION when this profile ALREADY has antigravity-oauth-token (so browser OAuth sign-in still works when signing in).
+  //    - Auto-heal v1.1.2's overly aggressive readdirSync SSH_CONNECTION patch if present.
+  //    - Before starting a new sign-in on a profile without antigravity-oauth-token, if another profile already has its own file, clear shared macOS Keychain so Google browser OAuth opens cleanly for a second account.
+  //    - Right after onAuthenticated succeeds, snapshot the newly authorized macOS Keychain token into this profile's own antigravity-oauth-token file (0600) and drop stale acp_token.json so quota probe syncs immediately.
+  const safeSshExpr = `...(auth.authMethod === "oauth-personal" && (() => { try { return process.getBuiltinModule("node:fs").existsSync(profile.acpDirectory + "/antigravity-oauth-token"); } catch { return false; } })() ? { SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0" } : {}),`;
+  if (out.includes("readdirSync(__p.dirname(profile.geminiHome))")) {
+    out = out.replace(
+      /\.\.\.\(auth\.authMethod === "oauth-personal" && \(\(\) => \{[\s\S]*?readdirSync\(__p\.dirname\(profile\.geminiHome\)\)[\s\S]*?\}\)\(\) \? \{ SSH_CONNECTION: "127\.0\.0\.1 0 127\.0\.0\.1 0" \} : \{\}\),/,
+      () => safeSshExpr,
+    );
+  } else if (out.includes("AGY_ACP_FORCE_FILE_STORAGE") && !out.includes('"/antigravity-oauth-token"')) {
+    out = out.replace(
+      /(GEMINI_HOME:\s*profile\.geminiHome,\s*AGY_ACP_FORCE_FILE_STORAGE:\s*"1",)/,
+      (_, prefix) => `${prefix} ${safeSshExpr}`,
+    );
+  }
+
+  if (out.includes("onAuthenticated: (started, runtime) =>") && !out.includes("__t3SnapshotAgyOAuth")) {
+    out = out.replace(
+      `const authFlow = yield* makeAntigravityAuth({\n\t\t\tinstanceId,\n\t\t\tmakeRuntime: makeDisposableRuntime,\n\t\t\tonAuthenticated: (started, runtime) => suspend(() => provider.onSignedIn).pipe(andThen(publishCatalog(started, runtime))),\n\t\t\tonSignedOut: suspend(() => provider.onSignedOut),`,
+      `const __t3SnapshotAgyOAuth = () => {
+			try {
+				if (process.platform !== "darwin") return;
+				const __fs = process.getBuiltinModule("node:fs");
+				const __p = process.getBuiltinModule("node:path");
+				const __cp = process.getBuiltinModule("node:child_process");
+				const __oauthPath = __p.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+				const __acpPath = __p.join(profileDirectory, "antigravity-acp", "acp_token.json");
+				if (!__fs.existsSync(__oauthPath)) {
+					const __kc = __cp.execFileSync("security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+					const __json = __kc.startsWith("go-keyring-base64:") ? Buffer.from(__kc.slice(18), "base64").toString("utf8") : __kc;
+					if (__json.startsWith("{") && __json.includes("refresh_token")) {
+						__fs.mkdirSync(__p.dirname(__oauthPath), { recursive: true });
+						__fs.writeFileSync(__oauthPath, __json, { mode: 384 });
+						try { if (__fs.existsSync(__acpPath)) __fs.unlinkSync(__acpPath); } catch {}
+					}
+				}
+			} catch {}
+		};
+		const __t3ClearAgyOAuth = () => {
+			try {
+				const __fs = process.getBuiltinModule("node:fs");
+				const __p = process.getBuiltinModule("node:path");
+				for (const __f of ["antigravity-oauth-token", "acp_token.json"]) {
+					const __fp = __p.join(profileDirectory, "antigravity-acp", __f);
+					if (__fs.existsSync(__fp)) __fs.unlinkSync(__fp);
+				}
+			} catch {}
+		};
+		const __t3PrepareAgySignIn = () => {
+			try {
+				if (process.platform !== "darwin") return;
+				const __fs = process.getBuiltinModule("node:fs");
+				const __p = process.getBuiltinModule("node:path");
+				const __cp = process.getBuiltinModule("node:child_process");
+				const __oauthPath = __p.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+				if (__fs.existsSync(__oauthPath)) __fs.unlinkSync(__oauthPath);
+				const __acpPath = __p.join(profileDirectory, "antigravity-acp", "acp_token.json");
+				if (__fs.existsSync(__acpPath)) __fs.unlinkSync(__acpPath);
+				const __parent = __p.dirname(profileDirectory);
+				const __siblings = __fs.readdirSync(__parent).filter((d) => !d.startsWith(".") && __p.join(__parent, d) !== profileDirectory);
+				const __sibTokens = new Set();
+				for (const d of __siblings) {
+					try {
+						const fp = __p.join(__parent, d, "antigravity-acp", "antigravity-oauth-token");
+						if (!__fs.existsSync(fp)) continue;
+						const parsed = JSON.parse(__fs.readFileSync(fp, "utf8"));
+						const rt = parsed?.token?.refresh_token || parsed?.refresh_token;
+						if (typeof rt === "string" && rt.length > 0) __sibTokens.add(rt);
+					} catch {}
+				}
+				if (__sibTokens.size > 0) {
+					try {
+						const __kc = __cp.execFileSync("security", ["find-generic-password", "-s", "gemini", "-a", "antigravity", "-w"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+						const __json = __kc.startsWith("go-keyring-base64:") ? Buffer.from(__kc.slice(18), "base64").toString("utf8") : __kc;
+						const __kcParsed = JSON.parse(__json);
+						const __kcRt = __kcParsed?.token?.refresh_token || __kcParsed?.refresh_token;
+						if (typeof __kcRt === "string" && __sibTokens.has(__kcRt)) {
+							__cp.execFileSync("security", ["delete-generic-password", "-s", "gemini", "-a", "antigravity"], { stdio: "ignore" });
+						}
+					} catch {}
+				}
+			} catch {}
+		};
+		const authFlow = yield* makeAntigravityAuth({
+			instanceId,
+			makeRuntime: (runtimeOpts) => { __t3PrepareAgySignIn(); return makeDisposableRuntime(runtimeOpts); },
+			onAuthenticated: (started, runtime) => sync(__t3SnapshotAgyOAuth).pipe(andThen(suspend(() => provider.onSignedIn)), andThen(publishCatalog(started, runtime))),
+			onSignedOut: sync(__t3ClearAgyOAuth).pipe(andThen(suspend(() => provider.onSignedOut))),`,
+    );
+  }
+
+  // 3. v1.4.8 Hardened Local macOS Disk Cache Preview (GET) & Safe Cleanup (POST-only) API (S1)
+  if (out.includes("const layerAssetRoute =") && !out.includes("__t3CacheApiHandle")) {
+    const assetRouteHead = out.match(
+      /const layerAssetRoute = ([A-Za-z0-9_$]+)\("GET", `\$\{ASSET_ROUTE_PREFIX\}\/\*`, gen\(function\* \(\) \{[\s\S]{0,360}?if \(isNone\(url\)\) return ([A-Za-z0-9_$]+)\("Bad Request", \{ status: 400 \}\);/,
+    );
+    const addRouteFn = assetRouteHead ? assetRouteHead[1] : "add$2";
+    const textReplyFn = assetRouteHead ? assetRouteHead[2] : "text$4";
+    const cacheHelperDef = `const __t3CacheApiHandle = (request, url, isCleanPost) => {
+	const hdrs = request?.headers || {};
+	const hdr = (k) => {
+		const v = hdrs[k] ?? hdrs[k.toLowerCase()];
+		return Array.isArray(v) ? String(v[0] || "") : String(v || "");
+	};
+	const origin = hdr("origin");
+	const sfs = hdr("sec-fetch-site").toLowerCase();
+	const allowedOrigin = !origin || DESKTOP_RENDERER_ORIGINS.includes(origin) || /^https?:\\/\\/(127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?$/i.test(origin);
+	if (hdr("x-t3-quota-ui") !== "1" || !allowedOrigin || sfs === "cross-site") {
+		return ${textReplyFn}(JSON.stringify({ error: "Forbidden" }), { status: 403, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+	}
+	const __fs = process.getBuiltinModule("node:fs");
+	const __p = process.getBuiltinModule("node:path");
+	const __os = process.getBuiltinModule("node:os");
+	const __home = __os.homedir();
+	const __isSafeDir = (dir) => {
+		try { const st = __fs.lstatSync(dir); return st.isDirectory() && !st.isSymbolicLink(); } catch { return false; }
+	};
+	const __collectDirs = () => {
+		const agyRoot = __p.join(__home, ".t3", "userdata", "providers", "antigravity");
+		const agyLogs = [], agyCaches = [];
+		try {
+			if (__isSafeDir(agyRoot)) {
+				for (const d of __fs.readdirSync(agyRoot)) {
+					if (d.startsWith(".")) continue;
+					const lp = __p.join(agyRoot, d, "antigravity-acp", "log");
+					const cp = __p.join(agyRoot, d, "antigravity-acp", "cache");
+					if (__isSafeDir(lp)) agyLogs.push(lp);
+					if (__isSafeDir(cp)) agyCaches.push(cp);
+				}
+			}
+		} catch {}
+		const libCaches = [];
+		try {
+			const lc = __p.join(__home, "Library", "Caches");
+			if (__isSafeDir(lc)) {
+				for (const d of __fs.readdirSync(lc)) {
+					const fp = __p.join(lc, d);
+					if (/^(t3|com\\.t3tools|t3code)/i.test(d) && __isSafeDir(fp)) libCaches.push(fp);
+				}
+			}
+		} catch {}
+		const gpuCaches = [];
+		try {
+			const asDir = __p.join(__home, "Library", "Application Support");
+			if (__isSafeDir(asDir)) {
+				for (const d of __fs.readdirSync(asDir)) {
+					if (/^t3/i.test(d)) {
+						for (const sub of ["GPUCache", "Code Cache", "Cache", "DawnGraphiteCache", "DawnWebGPUCache"]) {
+							const sp = __p.join(asDir, d, sub);
+							if (__isSafeDir(sp)) gpuCaches.push(sp);
+						}
+					}
+				}
+			}
+		} catch {}
+		const staleBackups = [];
+		try {
+			const bRoot = __p.join(__home, ".t3", "quota-ui-backups");
+			if (__isSafeDir(bRoot)) {
+				for (const d of __fs.readdirSync(bRoot)) {
+					if (d.startsWith(".")) continue;
+					const bp = __p.join(bRoot, d);
+					if (!__isSafeDir(bp)) continue;
+					let targetApp = "";
+					let recordedVer = "";
+					try { targetApp = __fs.readFileSync(__p.join(bp, "target-app.txt"), "utf8").trim(); } catch {}
+					try { recordedVer = __fs.readFileSync(__p.join(bp, "version.txt"), "utf8").trim(); } catch {}
+					let isStale = false;
+					if (targetApp && !__fs.existsSync(targetApp)) {
+						isStale = true;
+					} else if (targetApp && recordedVer) {
+						try {
+							const plist = __fs.readFileSync(__p.join(targetApp, "Contents", "Info.plist"), "utf8");
+							const vm = plist.match(/<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/);
+							const installedVer = vm ? vm[1].trim() : "";
+							if (installedVer && installedVer !== recordedVer) isStale = true;
+						} catch {}
+					}
+					if (isStale) staleBackups.push(bp);
+				}
+			}
+		} catch {}
+		const __ACTIVE_T3_LOGS = new Set(["desktop.trace.ndjson", "server.trace.ndjson", "renderer-history.ndjson"]);
+		return [
+			{ id: "t3-logs", labelZh: "T3 历史运行日志", labelEn: "T3 Historical Logs", descZh: "仅清理历史轮转日志与旧会话日志（保留当前活跃日志）", descEn: "Rotated & historical logs only (keeps active log files)", displayPath: "~/.t3/userdata/logs", dirs: [__p.join(__home, ".t3", "userdata", "logs")].filter(__isSafeDir), skipFile: (full, name, root) => __p.dirname(full) === root && __ACTIVE_T3_LOGS.has(name), defaultSelected: true },
+			{ id: "agy-logs", labelZh: "Antigravity 进程日志", labelEn: "Antigravity ACP Logs", descZh: "多实例 ACP 历史调试日志", descEn: "Historical ACP server debug logs", displayPath: "~/.t3/userdata/providers/antigravity/*/antigravity-acp/log", dirs: agyLogs, defaultSelected: true },
+			{ id: "agy-cache", labelZh: "Antigravity 临时缓存", labelEn: "Antigravity Temp Cache", descZh: "可安全重建的临时运行缓存（不动登录凭证）", descEn: "Rebuildable runtime cache (keeps auth tokens)", displayPath: "~/.t3/userdata/providers/antigravity/*/antigravity-acp/cache", dirs: agyCaches, defaultSelected: true },
+			{ id: "app-caches", labelZh: "macOS 应用系统缓存", labelEn: "macOS App Caches", descZh: "系统级缓存与更新残留包", descEn: "System-level caches & updater artifacts", displayPath: "~/Library/Caches/t3*", dirs: libCaches, defaultSelected: true },
+			{ id: "electron-gpu", labelZh: "Electron GPU / 编译缓存", labelEn: "Electron GPU & Code Cache", descZh: "Chromium 渲染与 JS 字节码缓存", descEn: "Chromium GPU & JS bytecode cache", displayPath: "~/Library/Application Support/t3*/{GPUCache,Code Cache,Cache}", dirs: gpuCaches, defaultSelected: true },
+			{ id: "old-backups", labelZh: "过期补丁备份", labelEn: "Stale Patch Backups", descZh: "已升级或已卸载应用的旧版 app.asar 备份（自动保留当前版本备份）", descEn: "Outdated app.asar backups from older/removed apps (keeps active backup)", displayPath: "~/.t3/quota-ui-backups", dirs: staleBackups, removeRoot: true, defaultSelected: false }
+		];
+	};
+	const __statDir = (dir, skipFile, rootDir = dir) => {
+		let bytes = 0, files = 0;
+		if (!__isSafeDir(dir)) return { bytes, files };
+		const stack = [dir];
+		while (stack.length) {
+			const cur = stack.pop();
+			let ents;
+			try { ents = __fs.readdirSync(cur, { withFileTypes: true }); } catch { continue; }
+			for (const e of ents) {
+				if (e.isSymbolicLink()) continue;
+				const full = __p.join(cur, e.name);
+				if (e.isDirectory()) { if (__isSafeDir(full)) stack.push(full); }
+				else if (e.isFile()) {
+					if (typeof skipFile === "function" && skipFile(full, e.name, rootDir)) continue;
+					try { const st = __fs.lstatSync(full); if (!st.isSymbolicLink() && st.isFile()) { bytes += st.size; files += 1; } } catch {}
+				}
+			}
+		}
+		return { bytes, files };
+	};
+	const __cleanDir = (dir, skipFile, rootDir = dir) => {
+		let freed = 0, removed = 0;
+		if (!__isSafeDir(dir)) return { freed, removed };
+		let ents;
+		try { ents = __fs.readdirSync(dir, { withFileTypes: true }); } catch { return { freed, removed }; }
+		for (const e of ents) {
+			if (e.isSymbolicLink()) continue;
+			const full = __p.join(dir, e.name);
+			if (e.isDirectory()) {
+				if (!__isSafeDir(full)) continue;
+				const sub = __cleanDir(full, skipFile, rootDir);
+				freed += sub.freed; removed += sub.removed;
+				try { __fs.rmdirSync(full); } catch {}
+			} else if (e.isFile()) {
+				if (typeof skipFile === "function" && skipFile(full, e.name, rootDir)) continue;
+				try { const st = __fs.lstatSync(full); if (!st.isSymbolicLink() && st.isFile()) { __fs.unlinkSync(full); freed += st.size; removed += 1; } } catch {}
+			}
+		}
+		return { freed, removed };
+	};
+	const defs = __collectDirs();
+	let freedBytes = 0, removedFiles = 0;
+	if (isCleanPost && url.value.searchParams.get("confirm") === "1") {
+		const allow = new Set((url.value.searchParams.get("ids") || "").split(",").filter(Boolean));
+		for (const def of defs) {
+			if (!allow.has(def.id)) continue;
+			for (const d of def.dirs) {
+				if (__isSafeDir(d)) {
+					const r = __cleanDir(d, def.skipFile, d);
+					freedBytes += r.freed; removedFiles += r.removed;
+					if (def.removeRoot) { try { __fs.rmdirSync(d); } catch {} }
+				}
+			}
+		}
+	}
+	const items = defs.map((def) => {
+		let bytes = 0, files = 0;
+		for (const d of def.dirs) { if (__isSafeDir(d)) { const s = __statDir(d, def.skipFile, d); bytes += s.bytes; files += s.files; } }
+		return { id: def.id, labelZh: def.labelZh, labelEn: def.labelEn, descZh: def.descZh, descEn: def.descEn, displayPath: def.displayPath, defaultSelected: def.defaultSelected !== false, bytes, files };
+	});
+	return ${textReplyFn}(JSON.stringify({ freedBytes, removedFiles, items }), { status: 200, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+};
+const layerT3CacheCleanRoute = ${addRouteFn}("POST", \`\${ASSET_ROUTE_PREFIX}/__t3_cache_clean\`, gen(function* () {
+	const request = yield* HttpServerRequest;
+	const url = requestUrl(request);
+	if (isNone(url)) return ${textReplyFn}("Bad Request", { status: 400 });
+	return __t3CacheApiHandle(request, url, true);
+}));
+const layerAssetRoute =`;
+    out = out.replace("const layerAssetRoute =", () => cacheHelperDef);
+    out = out.replace(
+      `const suffix = url.value.pathname.slice(\`\${ASSET_ROUTE_PREFIX}/\`.length);`,
+      () => `const suffix = url.value.pathname.slice(\`\${ASSET_ROUTE_PREFIX}/\`.length);
+	if (suffix === "__t3_cache_clean") return ${textReplyFn}(JSON.stringify({ error: "Method Not Allowed" }), { status: 405, headers: { "content-type": "application/json; charset=utf-8", "allow": "POST" } });
+	if (suffix === "__t3_cache_scan") return __t3CacheApiHandle(request, url, false);`,
+    );
+    out = out.replace(
+      "layerAssetRoute, layerAttachmentUploadRoute",
+      () => "layerAssetRoute, layerT3CacheCleanRoute, layerAttachmentUploadRoute",
+    );
+  }
+
+  // 5. v0.1.13+ Native Antigravity / Gemini Live Quota Poller (restores Gemini & Claude quota pools removed from v0.1.13 runtimeLayer)
+  if (
+    out.includes("const makeAntigravityProvider =") &&
+    out.includes("enrichSnapshot: ({ publishSnapshot }) => changes$1(metadata).pipe(runForEach((state) => options.stampIdentity(state.draft).pipe(flatMap(publishSnapshot))))") &&
+    !out.includes("__t3FetchAgyQuotaV13")
+  ) {
+    out = out.replace(
+      /const provider = yield\* makeAntigravityProvider\(settings, \{\s*environment: processEnvironment,/,
+      (m) => m.replace("environment: processEnvironment,", "profileDirectory,\n\t\t\tenvironment: processEnvironment,"),
+    );
+    const __agyFetcherSrc = fetchAntigravityQuotaWithDiagnostics.toString().replace(/^export\s+/, "");
+    const agyQuotaPollerBlock = `	const __t3AgyQuotaCaches = { tok: null, proj: null, meta: null };
+	let __t3AgyLastWindowsSig = "";
+	let __t3AgyLastLogSig = "";
+	let __t3AgyFailStreak = 0;
+	const __t3FetchAgyQuotaCore = ${__agyFetcherSrc};
+	const __t3FetchAgyQuotaV13 = () => __t3FetchAgyQuotaCore({
+		profileDirectory: options.profileDirectory,
+		authType: options.auth?.type,
+		caches: __t3AgyQuotaCaches
+	});
+	const __t3ApplyAgyQuotaOnce = get$6(metadata).pipe(
+		flatMap((beforeState) => {
+			if (!settings.enabled || beforeState.draft.auth.status === "unauthenticated") return void_;
+			const beforeRev = beforeState.authRevision;
+			const authStatus = beforeState.draft.auth.status;
+			return promise(() => __t3FetchAgyQuotaV13()).pipe(
+				flatMap((limits) => {
+					if (!limits || !settings.enabled) return void_;
+					const isProbeFail = limits.unavailable?.reason === "probeFailed";
+					const isNoTokBeforeAuth = isProbeFail && authStatus === "unknown" && typeof limits.unavailable?.message === "string" && limits.unavailable.message.startsWith("[agy-quota:no-refresh-token]");
+					if (isNoTokBeforeAuth) return void_;
+					const hadValidWins = Boolean(beforeState.draft.usageLimits && !beforeState.draft.usageLimits.unavailable && Array.isArray(beforeState.draft.usageLimits.windows) && beforeState.draft.usageLimits.windows.length > 0);
+					if (isProbeFail) {
+						__t3AgyFailStreak += 1;
+						const logSig = "fail:" + (limits.unavailable?.message || "");
+						if (logSig !== __t3AgyLastLogSig) {
+							__t3AgyLastLogSig = logSig;
+							try { console.warn("[t3code-quota-ui][antigravity-quota]", limits.unavailable?.message || "probeFailed"); } catch {}
+						}
+						if (hadValidWins && __t3AgyFailStreak < 3) return void_;
+					} else {
+						if (__t3AgyFailStreak > 0 && __t3AgyLastLogSig.startsWith("fail:")) {
+							const okSig = "ok:" + (limits.windows?.length || 0);
+							__t3AgyLastLogSig = okSig;
+							try { console.info("[t3code-quota-ui][antigravity-quota] recovered (" + (limits.windows?.length || 0) + " window(s))"); } catch {}
+						}
+						__t3AgyFailStreak = 0;
+					}
+					const sig = JSON.stringify({ w: limits.windows || [], u: limits.unavailable || null });
+					if (sig === __t3AgyLastWindowsSig) return void_;
+					return update$4(metadata, (state) => {
+						if (state.authRevision !== beforeRev || state.draft.auth.status === "unauthenticated") return state;
+						__t3AgyLastWindowsSig = sig;
+						return {
+							...state,
+							draft: { ...state.draft, usageLimits: limits }
+						};
+					});
+				})
+			);
+		}),
+		orElseSucceed(() => void 0)
+	);
+	const __t3AgyQuotaLoop = !settings.enabled
+		? void_
+		: forever(__t3ApplyAgyQuotaOnce.pipe(flatMap(() => sleep("60 seconds"))));
+	const managed = yield* makeManagedServerProvider({
+		quotaFromProviderDraft: true,`;
+    out = out.replace(
+      /\tconst managed = yield\* makeManagedServerProvider\(\{/,
+      () => agyQuotaPollerBlock,
+    );
+    out = out.replace(
+      "enrichSnapshot: ({ publishSnapshot }) => changes$1(metadata).pipe(runForEach((state) => options.stampIdentity(state.draft).pipe(flatMap(publishSnapshot))))",
+      () => `enrichSnapshot: ({ publishSnapshot }) => all([\n\t\tchanges$1(metadata).pipe(runForEach((state) => options.stampIdentity(state.draft).pipe(flatMap(publishSnapshot)))),\n\t\t__t3AgyQuotaLoop\n\t], { concurrency: "unbounded" })`,
+    );
+    out = out.replace(
+      /const clearAccountMetadata = fn\("AntigravityProvider\.clearAccountMetadata"\)\(function\* \(\) \{([\s\S]{0,600}?)supportsTextGeneration: false/,
+      (m) => m.replace("supportsTextGeneration: false", "supportsTextGeneration: false,\n\t\t\t\tusageLimits: void 0").replace("if (!settings.enabled) return;", "if (!settings.enabled) return;\n\t\t__t3AgyLastWindowsSig = \"\";\n\t\t__t3AgyLastLogSig = \"\";\n\t\t__t3AgyFailStreak = 0;\n\t\t__t3AgyQuotaCaches.tok = null;\n\t\t__t3AgyQuotaCaches.proj = null;\n\t\t__t3AgyQuotaCaches.meta = null;"),
+    );
+  }
+
+  return out;
+}
+
+function patchTelemetryPrivacyBundle(src) {
+  let out = src;
+
+  // 1. Make PostHog product analytics strictly opt-in (T3CODE_TELEMETRY_ENABLED defaults to false)
+  out = out.replace(
+    /(enabled:\s*[A-Za-z0-9_$]+\("T3CODE_TELEMETRY_ENABLED"\)\.pipe\([A-Za-z0-9_$]+\()true(\)\))/g,
+    "$1false$2",
+  );
+  out = out.replace(
+    /(return\s+[A-Za-z0-9_$]+\("T3CODE_TELEMETRY_ENABLED"\)\.pipe\([A-Za-z0-9_$]+\()true(\),)/g,
+    "$1false$2",
+  );
+
+  // 2. Make Axiom relay OTLP tracing strictly opt-in (only enabled when T3CODE_TELEMETRY_ENABLED=true)
+  out = out.replace(
+    /\(\{\s*telemetry,\s*t3,\s*spec\s*\}\)\s*=>\s*telemetry\.value !== false && !\(t3\.value \?\? spec\.value \?\? false\)/g,
+    "({ telemetry, t3, spec }) => telemetry.value === true && !(t3.value ?? spec.value ?? false)",
+  );
+
+  return out;
+}
+
+const ZH_PAIRS_MENU = [
+  ["`Ask anything. @ files, $ skills, / commands`", "`输入任何问题… @ 文件，$ 技能，/ 命令`"],
+  ["label:`Environment and worktree`", "label:`环境与工作树`"],
+  ["label:`Open in editor`", "label:`在编辑器中打开`"],
+  ["label:`Project scripts`", "label:`项目脚本`"],
+  ["label:`Branch and pull request`", "label:`分支与拉取请求`"],
+  ["label:`Git actions`", "label:`Git 操作`"],
+  ["label:`Changes`", "label:`代码变更`"],
+  ["label:`Servers`", "label:`服务端口`"],
+  ["label:`Automations`", "label:`自动化任务`"],
+  ["label:`Lineage`", "label:`分支脉络`"],
+  ["label:`Side chats`", "label:`旁路会话`"],
+  ["label:`Usage limits`", "label:`配额限制`"],
+  ["label:`Context window`", "label:`上下文窗口`"],
+];
+
+const ZH_PAIRS_MAIN = [
+  ["s?`New thread (${s})`:`New thread`", "s?`新建对话 (${s})`:`新建对话`"],
+  ["placeholder:`Search`", "placeholder:`搜索`"],
+  ['"aria-label":`Search threads`', '"aria-label":`搜索对话`'],
+  ["children:`Unpin thread`", "children:`取消置顶`"],
+];
+
+function applyStringPairs(src, pairs) {
+  let out = src;
+  for (const [from, to] of pairs) {
+    if (out.includes(from)) {
+      out = out.split(from).join(to);
+    }
+  }
+  return out;
+}
+
+function validatePatchedBundles(replacements, origTexts) {
+  const jsEntries = [...replacements.entries()].filter(
+    ([rel]) => rel.endsWith(".js") || rel.endsWith(".mjs"),
+  );
+  if (jsEntries.length === 0) return;
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3-quota-ui-check-"));
+  const badExpansionRe = /\b(?:none|text|add|json|sync|suspend|andThen|gen)fn\b/g;
+  const leakedInjectedRe = /(?:__T3ComposerTelemetryStrip,\{threadRef:|__T3BurnBadge,\{pool:|quotaEntry:)\$\d/;
+
+  try {
+    let idx = 0;
+    for (const [rel, fileBuf] of jsEntries) {
+      const code = fileBuf.toString("utf8");
+      const orig = origTexts?.get(rel) || "";
+      for (const m of code.matchAll(badExpansionRe)) {
+        if (!orig.includes(m[0])) {
+          throw new Error(
+            `Pre-write validation failed for ${rel}: detected newly introduced "$"-expansion identifier "${m[0]}"`,
+          );
+        }
+      }
+      const mLeak = code.match(leakedInjectedRe);
+      if (mLeak) {
+        throw new Error(
+          `Pre-write validation failed for ${rel}: detected unexpanded replace placeholder "${mLeak[0]}"`,
+        );
+      }
+      const isEsm =
+        rel.endsWith(".mjs") ||
+        /(?:^|[;}\n])\s*(?:import\s+[\s\S]{1,120}?from\s*["']|export\s*(?:\{|default\b|const\b|function\b|var\b|let\b))/.test(
+          code,
+        );
+      const ext = isEsm ? ".mjs" : ".cjs";
+      const tmpFile = path.join(tmpDir, `entry-${idx++}${ext}`);
+      fs.writeFileSync(tmpFile, fileBuf);
+      try {
+        execFileSync(process.execPath, ["--check", tmpFile], {
+          stdio: ["ignore", "pipe", "pipe"],
+          encoding: "utf8",
+        });
+      } catch (err) {
+        const stderr = String(err?.stderr || err?.message || err).trim();
+        throw new Error(`Pre-write syntax check failed for ${rel}:\n${stderr}`);
+      }
+    }
+  } finally {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {}
+  }
+}
+
+async function runDiagnoseAntigravity(opts) {
+  const profileDirs = [];
+  if (opts.profile) {
+    profileDirs.push(path.resolve(opts.profile));
+  } else {
+    const agyRoot = path.join(os.homedir(), ".t3", "userdata", "providers", "antigravity");
+    if (fs.existsSync(agyRoot)) {
+      for (const ent of fs.readdirSync(agyRoot, { withFileTypes: true })) {
+        if (ent.isDirectory() && !ent.name.startsWith(".")) {
+          profileDirs.push(path.join(agyRoot, ent.name));
+        }
+      }
+    }
+  }
+  if (profileDirs.length === 0) {
+    console.log("[t3code-quota-ui] No Antigravity profile directories found under ~/.t3/userdata/providers/antigravity");
+    return;
+  }
+  for (const profDir of profileDirs) {
+    let diag = null;
+    const res = await fetchAntigravityQuotaWithDiagnostics({
+      profileDirectory: profDir,
+      fs,
+      path,
+      cp: { execFileSync },
+      onDiag: (d) => {
+        diag = d;
+      },
+    });
+    const label = path.basename(profDir).slice(0, 12);
+    console.log(`[t3code-quota-ui] Antigravity profile: ${label}… (${profDir})`);
+    if (res.unavailable) {
+      console.log(`  status : FAILED (${res.unavailable.reason})`);
+      console.log(`  stage  : ${diag?.stage || "unknown"}`);
+      console.log(`  message: ${res.unavailable.message}`);
+    } else {
+      console.log(`  status : OK (${res.windows.length} window(s), host=${diag?.host || "unknown"})`);
+      for (const w of res.windows) {
+        const rem = Math.round((100 - w.usedPercent) * 10) / 10;
+        console.log(`  window : ${w.id} (${w.label}) -> remaining ${rem}% (used ${w.usedPercent}%)${w.resetsAt ? " resetsAt=" + w.resetsAt : " resetsAt=<omitted>"}`);
+      }
+    }
+    if (diag?.hostTraces?.length) {
+      console.log(`  hosts  : ${diag.hostTraces.join("; ")}`);
+    }
+    if (diag?.stats) {
+      const st = diag.stats;
+      console.log(
+        `  fields : nonTab=${st.nonTab}, quotaInfo=${st.withQuotaInfo}, remainingFraction=${st.withRemaining}, resetTime=${st.withResetTime}, missingRemainingOnly=${st.missingRemainingOnly}, missingResetOnly=${st.missingResetOnly}, missingBoth=${st.missingBoth}`,
+      );
+    }
+  }
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  if (opts.diagnoseAgy) {
+    await runDiagnoseAntigravity(opts);
+    return;
+  }
+  const appPath = path.resolve(opts.app);
+  const asarPath = path.join(appPath, "Contents/Resources/app.asar");
+  const plistPath = path.join(appPath, "Contents/Info.plist");
+
+  if (!fs.existsSync(asarPath)) {
+    throw new Error(`app.asar not found at: ${asarPath}`);
+  }
+  if (!fs.existsSync(plistPath)) {
+    throw new Error(`Info.plist not found at: ${plistPath}`);
+  }
+
+  const buf = fs.readFileSync(asarPath);
+  const picklePayloadSize = buf.readUInt32LE(4);
+  const strSize = buf.readUInt32LE(12);
+  const dataOffset = 8 + picklePayloadSize;
+  const header = JSON.parse(buf.subarray(16, 16 + strSize).toString("utf8"));
+
+  const allFiles = listFilesRecursive(header);
+  const replacements = new Map();
+  const origTexts = new Map();
+  const patchedSummary = [];
+
+  const readText = (relPath) => {
+    if (replacements.has(relPath)) {
+      return replacements.get(relPath).toString("utf8");
+    }
+    const node = getFileNode(header, relPath);
+    if (!node) return null;
+    const start = dataOffset + Number(node.offset);
+    return buf.subarray(start, start + node.size).toString("utf8");
+  };
+
+  const writeTextIfChanged = (relPath, nextText, tag) => {
+    const prevText = readText(relPath);
+    if (prevText === null || prevText === nextText) return false;
+    if (!origTexts.has(relPath)) origTexts.set(relPath, prevText);
+    replacements.set(relPath, Buffer.from(nextText, "utf8"));
+    patchedSummary.push(`${tag}: ${relPath}`);
+    return true;
+  };
+
+  const upsertAsarText = (relPath, nextText, tag) => {
+    const prevText = readText(relPath);
+    if (prevText === nextText) return false;
+    const nextBuf = Buffer.from(nextText, "utf8");
+    if (prevText === null) {
+      const parts = relPath.split("/");
+      let cur = header;
+      for (let i = 0; i < parts.length - 1; i += 1) {
+        if (!cur.files) cur.files = {};
+        if (!cur.files[parts[i]]) cur.files[parts[i]] = { files: {} };
+        cur = cur.files[parts[i]];
+      }
+      if (!cur.files) cur.files = {};
+      cur.files[parts[parts.length - 1]] = {
+        size: nextBuf.length,
+        offset: "0",
+        integrity: computeIntegrity(nextBuf),
+      };
+    }
+    replacements.set(relPath, nextBuf);
+    patchedSummary.push(`${tag}: ${relPath}`);
+    return true;
+  };
+
+  const featureHits = {
+    indexAssets: false,
+    usageFormat: false,
+    usageShortcuts: false,
+    usageLimitsView: false,
+    usageLimitsShared: false,
+    chatUsage: false,
+    modelPicker: false,
+    chatTopbar: false,
+    timelineTelemetry: false,
+    mainLocale: false,
+    previewPanel: false,
+    serverCacheApi: false,
+    runtimeOauth: false,
+    telemetryOptIn: false,
+  };
+
+  // 1. Patch index.html + emit externalized cached static assets (O3)
+  const indexHtmlRel = "apps/server/dist/client/index.html";
+  if (getFileNode(header, indexHtmlRel)) {
+    const assets = buildInjectedAssets(opts.lang);
+    upsertAsarText("apps/server/dist/client/assets/t3-quota-ui-v9.css", assets.cssText, "client-asset");
+    upsertAsarText("apps/server/dist/client/assets/t3-quota-ui-runtime.js", assets.runtimeJsText, "client-asset");
+    let html = readText(indexHtmlRel);
+    html = html.replace(/<!-- T3_QUOTA_UI_START -->[\s\S]*?<!-- T3_QUOTA_UI_END -->\n?/g, "");
+    html = html.replace(/<script>\s*\(function\(\)\{\s*const DICT = \{[\s\S]*?<\/script>(?=<\/head>)/g, "");
+    html = html.replace("</head>", () => `${assets.headBlock}</head>`);
+    writeTextIfChanged(indexHtmlRel, html, `index-head(${opts.lang})`);
+    featureHits.indexAssets = true;
+  }
+
+  // 2. Scan client JS bundles dynamically (hash-agnostic)
+  for (const rel of allFiles) {
+    if (!rel.startsWith("apps/server/dist/client/assets/") || !rel.endsWith(".js")) {
+      continue;
+    }
+    if (rel.includes("/t3-quota-ui-")) {
+      continue;
+    }
+    // Never mutate built-in i18n locale catalog bundles (en-*.js, zh-*.js, etc.)
+    if (/(?:^|\/)(?:en|de|es|fr|ja|ko|pt-BR|ru|sv|zh)-[A-Za-z0-9_-]+\.js$/.test(rel)) {
+      continue;
+    }
+    let text = readText(rel);
+    let updated = text;
+
+    if (
+      updated.includes("malformed or inconsistent usage record") &&
+      updated.includes("minimumFractionDigits:2,maximumFractionDigits:2")
+    ) {
+      updated = patchUsageFormatBundle(updated);
+      if (updated.includes("__t3CnyFmt")) featureHits.usageFormat = true;
+    }
+
+    if (updated.includes("usage.cost") && updated.includes("usage.period.day")) {
+      updated = patchUsageShortcutsBundle(updated);
+      if (updated.includes("__t3ShortcutZh")) featureHits.usageShortcuts = true;
+    }
+
+    if (
+      updated.includes("No provider on the selected environments reports subscription limits") ||
+      updated.includes("grid-cols-[11rem_minmax(0,1fr)]") ||
+      updated.includes("grid-cols-[8.5rem_minmax(0,1fr)]")
+    ) {
+      updated = patchUsageLimitsView(updated);
+      if (updated.includes("t3-quota-col-1") || updated.includes("t3-burn-row")) featureHits.usageLimitsView = true;
+    }
+
+    if (
+      updated.includes("https://chatgpt.com/#settings/Usage") ||
+      updated.includes("subscription_sharing_usage_limit_exceeded")
+    ) {
+      updated = patchUsageLimitsShared(updated);
+      if (updated.includes("splitAccount:") || updated.includes("__t3LimSharedZh")) featureHits.usageLimitsShared = true;
+    }
+
+    if (
+      updated.includes("usage-page-preferences:v1") &&
+      (updated.includes("Cost by type") || updated.includes("按类型费用"))
+    ) {
+      updated = patchChatUsageBundle(updated);
+      if (updated.includes("__T3UsageRootWrapper")) featureHits.chatUsage = true;
+    }
+
+    if (
+      updated.includes("data-model-picker-sidebar") &&
+      updated.includes("Search models...")
+    ) {
+      updated = patchModelPickerBundle(updated);
+      if (updated.includes("t3-mp-quota-badge")) featureHits.modelPicker = true;
+    }
+
+    if (
+      updated.includes("activeThreadEnvironmentId") &&
+      updated.includes("workspace-topbar-height") &&
+      updated.includes("usage:{providerInstanceId:")
+    ) {
+      updated = patchChatTopbarBundle(updated);
+      if (updated.includes("__T3ComposerTelemetryStrip") && updated.includes("__T3LedQuotaSidebar")) {
+        featureHits.chatTopbar = true;
+      }
+    }
+
+    if (
+      updated.includes("document.documentElement.lang=") &&
+      updated.includes("navigator.languages")
+    ) {
+      updated = patchMainLocaleBundle(updated);
+      if (updated.includes("__t3NativeSetLocale")) featureHits.mainLocale = true;
+    }
+
+    if (
+      updated.includes("showAssistantCopyButton") &&
+      updated.includes("group-hover/assistant:opacity-100") &&
+      !updated.includes("data-turn-telemetry")
+    ) {
+      updated = patchTimelineTelemetryBundle(updated);
+    }
+    if (updated.includes("__T3TurnTelemetryBadge") || updated.includes("data-turn-telemetry")) {
+      featureHits.timelineTelemetry = true;
+    }
+
+    if (
+      updated.includes("Screenshot · Shift-click to record") &&
+      updated.includes("data-preview-viewport")
+    ) {
+      updated = patchPreviewPanelBundle(updated);
+      if (updated.includes("__T3PreviewPinBtn")) featureHits.previewPanel = true;
+    }
+
+    if (
+      updated.includes("threadDetailsUsageEnabled") &&
+      updated.includes("defaultVisible:!1") &&
+      updated.includes("`usage`") &&
+      updated.includes("`context`")
+    ) {
+      // Enable Context Breakdown & 20-Cell LED Quota Matrix in the right sidebar by default while preserving native toggleability
+      updated = updated.replace(
+        /(\{id:[`"']usage[`"'],label:[^}]+?,defaultVisible:)!1(\})/,
+        "$1!0$2",
+      );
+      updated = updated.replace(
+        /(\{id:[`"']context[`"'],label:[^}]+?,defaultVisible:)!1(\})/,
+        "$1!0$2",
+      );
+      updated = updated.replace(
+        /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{return \2\.id===[`"']usage[`"']\|\|\2\.id===[`"']context[`"']\?\3\.threadDetailsUsageEnabled:\2\.defaultVisible\}/,
+        "function $1($2){return $2.defaultVisible}",
+      );
+      updated = updated.replace(/threadDetailsUsageEnabled:!1/g, "threadDetailsUsageEnabled:!0");
+    }
+
+    if (opts.lang === "zh") {
+      if (updated.includes("Environment and worktree") || updated.includes("Ask anything. @ files")) {
+        updated = applyStringPairs(updated, ZH_PAIRS_MENU);
+      }
+      if (updated.includes("Unpin thread") || updated.includes("Search threads")) {
+        updated = applyStringPairs(updated, ZH_PAIRS_MAIN);
+      }
+    }
+
+    if (updated !== text) {
+      writeTextIfChanged(rel, updated, "client-ui");
+    }
+  }
+
+  // 3. Scan server dist bundles dynamically (hash-agnostic)
+  let needsDraftQuota = false;
+  let quotaPublisherBundle = null;
+  for (const rel of allFiles) {
+    if (!rel.startsWith("apps/server/dist/") || !rel.endsWith(".mjs")) {
+      continue;
+    }
+    let text = readText(rel);
+    let updated = text;
+
+    if (updated.includes("AGY_ACP_FORCE_FILE_STORAGE") || updated.includes("customApiEndpoint") || updated.includes("layerAssetRoute")) {
+      updated = patchServerBundle(updated);
+      if (updated.includes("__t3CacheApiHandle")) featureHits.serverCacheApi = true;
+      if (updated.includes("quotaFromProviderDraft: true")) needsDraftQuota = true;
+    }
+    if (updated.includes('fn("publishEnrichedSnapshot")')) {
+      quotaPublisherBundle = rel;
+    }
+    if (
+      updated.includes("T3CODE_TELEMETRY_ENABLED") ||
+      updated.includes("isRelayTracingEnabled =")
+    ) {
+      updated = patchTelemetryPrivacyBundle(updated);
+      if (
+        updated.includes('("T3CODE_TELEMETRY_ENABLED").pipe(') &&
+        updated.includes("(false)")
+      ) {
+        featureHits.telemetryOptIn = true;
+      }
+    }
+
+    if (updated !== text) {
+      writeTextIfChanged(rel, updated, "server-runtime");
+    }
+  }
+
+  if (needsDraftQuota && quotaPublisherBundle) {
+    const pubText = readText(quotaPublisherBundle);
+    const pubUpdated = pubText.replace(
+      "}, state.snapshot.usageLimits);\n\t\t\tif (equals(state.snapshot, merged))",
+      "}, input.quotaFromProviderDraft ? nextSnapshot.usageLimits : state.snapshot.usageLimits);\n\t\t\tif (equals(state.snapshot, merged))",
+    );
+    if (pubUpdated.includes("input.quotaFromProviderDraft ? nextSnapshot.usageLimits")) {
+      writeTextIfChanged(quotaPublisherBundle, pubUpdated, "server-runtime");
+      featureHits.runtimeOauth = true;
+    }
+  }
+
+  console.log(`[t3code-quota-ui] Target app: ${appPath}`);
+  console.log(`[t3code-quota-ui] Default language mode: ${opts.lang}`);
+  console.log(`[t3code-quota-ui] Modified bundle entries: ${patchedSummary.length}`);
+  for (const item of patchedSummary) {
+    console.log(`  - ${item}`);
+  }
+  const hitList = Object.entries(featureHits);
+  const missedCore = hitList
+    .filter(([k, ok]) => !ok && !["mainLocale", "timelineTelemetry"].includes(k))
+    .map(([k]) => k);
+  console.log(`[t3code-quota-ui] Feature match report (${hitList.filter(([, ok]) => ok).length}/${hitList.length}):`);
+  for (const [k, ok] of hitList) {
+    console.log(`  ${ok ? "✓" : "⚠"} ${k}`);
+  }
+  if (missedCore.length > 0) {
+    console.warn(`[t3code-quota-ui] WARNING: Core hooks did not match: ${missedCore.join(", ")}`);
+  }
+
+  if (replacements.size > 0) {
+    validatePatchedBundles(replacements, origTexts);
+    const checkedJs = [...replacements.keys()].filter(
+      (r) => r.endsWith(".js") || r.endsWith(".mjs"),
+    ).length;
+    console.log(`[t3code-quota-ui] Pre-write validation passed (${checkedJs} JS/MJS bundles syntax & integrity verified).`);
+  }
+
+  if (opts.dryRun) {
+    console.log("[t3code-quota-ui] Dry run complete (no files written).");
+    return;
+  }
+
+  if (replacements.size === 0) {
+    console.log("[t3code-quota-ui] Bundle already up to date.");
+    return;
+  }
+
+  // Rebuild ASAR archive with recalculated offsets and SHA-256 block hashes
+  const chunks = [];
+  let currentOffset = 0n;
+
+  function rebuildTree(node, prefix = "") {
+    if (!node || !node.files) return;
+    for (const [name, child] of Object.entries(node.files)) {
+      const rel = prefix ? `${prefix}/${name}` : name;
+      if (child.files) {
+        rebuildTree(child, rel);
+      } else if (!child.unpacked && child.offset !== undefined) {
+        let fileBuf;
+        if (replacements.has(rel)) {
+          fileBuf = replacements.get(rel);
+          child.size = fileBuf.length;
+          if (child.integrity) {
+            child.integrity = computeIntegrity(fileBuf);
+          }
+        } else {
+          const origStart = dataOffset + Number(child.offset);
+          fileBuf = buf.subarray(origStart, origStart + child.size);
+        }
+        child.offset = currentOffset.toString();
+        chunks.push(fileBuf);
+        currentOffset += BigInt(fileBuf.length);
+      }
+    }
+  }
+
+  rebuildTree(header);
+
+  const newHeaderStr = JSON.stringify(header);
+  const newHeaderBuf = Buffer.from(newHeaderStr, "utf8");
+  const newStrSize = newHeaderBuf.length;
+  const alignedStrSize = Math.ceil(newStrSize / 4) * 4;
+  const headerPad = Buffer.alloc(alignedStrSize - newStrSize, 0);
+
+  const pickleHeader = Buffer.alloc(16);
+  pickleHeader.writeUInt32LE(4, 0);
+  pickleHeader.writeUInt32LE(alignedStrSize + 8, 4);
+  pickleHeader.writeUInt32LE(alignedStrSize + 4, 8);
+  pickleHeader.writeUInt32LE(newStrSize, 12);
+
+  const tmpAsarPath = `${asarPath}.quota-ui.tmp`;
+  const fd = fs.openSync(tmpAsarPath, "w");
+  try {
+    fs.writeSync(fd, pickleHeader);
+    fs.writeSync(fd, newHeaderBuf);
+    if (headerPad.length > 0) fs.writeSync(fd, headerPad);
+    for (const chunk of chunks) {
+      fs.writeSync(fd, chunk);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(tmpAsarPath, asarPath);
+
+  // Update ElectronAsarIntegrity SHA-256 header digest in Contents/Info.plist
+  const newHeaderHash = crypto.createHash("sha256").update(newHeaderBuf).digest("hex");
+  let plist = fs.readFileSync(plistPath, "utf8");
+  plist = plist.replace(
+    /(<key>ElectronAsarIntegrity<\/key>[\s\S]*?<key>Resources\/app\.asar<\/key>\s*<dict>[\s\S]*?<key>hash<\/key>\s*<string>)[0-9a-fA-F]{64}(<\/string>)/,
+    (_, pre, post) => `${pre}${newHeaderHash}${post}`,
+  );
+  fs.writeFileSync(plistPath, plist, "utf8");
+  console.log(`[t3code-quota-ui] Updated ElectronAsarIntegrity: ${newHeaderHash}`);
+}
+
+const isDirectRun =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error(err?.stack || err?.message || err);
+    process.exitCode = 1;
+  });
+}
