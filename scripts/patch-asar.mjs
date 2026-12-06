@@ -2117,8 +2117,347 @@ ${__STARDUST_V9_CSS}
     } catch {}
   }
 
+  function initInsporaSidebarGlider() {
+    try {
+      const reducedMotion = () =>
+        Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      const ROW_SEL = '[data-sidebar-row], [data-thread-item]';
+      const ACTIVE_SEL = '[data-sidebar-row][aria-current="page"], [data-sidebar-row][data-active="true"], [data-thread-item][data-active="true"], [data-thread-item][aria-current="page"]';
+      let currentHost = null;
+      let hoverPill = null;
+      let activePill = null;
+      let activeReady = false;
+      let hoverVisible = false;
+      let syncRaf = 0;
+      let mutObs = null;
+      let resObs = null;
+
+      const placePill = (pill, host, row, snap) => {
+        const hr = host.getBoundingClientRect();
+        const rr = row.getBoundingClientRect();
+        if (rr.width <= 0 || rr.height <= 0 || hr.width <= 0) {
+          pill.style.opacity = "0";
+          return false;
+        }
+        const x = rr.left - hr.left + host.scrollLeft;
+        const y = rr.top - hr.top + host.scrollTop;
+        if (snap || reducedMotion()) {
+          pill.style.transition = "none";
+          pill.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+          pill.style.width = rr.width.toFixed(1) + "px";
+          pill.style.height = rr.height.toFixed(1) + "px";
+          void pill.offsetHeight;
+          pill.style.transition = "";
+        } else {
+          pill.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+          pill.style.width = rr.width.toFixed(1) + "px";
+          pill.style.height = rr.height.toFixed(1) + "px";
+        }
+        pill.style.opacity = "1";
+        return true;
+      };
+
+      const findActiveRow = (host) => {
+        const direct = host.querySelector(ACTIVE_SEL);
+        if (!direct) return null;
+        return direct.matches('[data-sidebar-row]')
+          ? direct
+          : (direct.querySelector('[data-sidebar-row]') || direct);
+      };
+
+      const syncActive = (forceSnap) => {
+        syncRaf = 0;
+        if (!currentHost || !currentHost.isConnected || !activePill) return;
+        const activeRow = findActiveRow(currentHost);
+        if (!activeRow) {
+          activePill.style.opacity = "0";
+          activeReady = false;
+          return;
+        }
+        const ok = placePill(activePill, currentHost, activeRow, forceSnap || !activeReady);
+        if (ok) activeReady = true;
+      };
+
+      const scheduleSync = (forceSnap) => {
+        if (syncRaf) return;
+        syncRaf = window.requestAnimationFrame(() => syncActive(Boolean(forceSnap)));
+      };
+
+      const resolveRow = (target, host) => {
+        if (!target || !target.closest) return null;
+        const row = target.closest('[data-sidebar-row]');
+        if (row && host.contains(row)) return row;
+        const li = target.closest('li[data-thread-item]');
+        if (li && host.contains(li)) return li.querySelector('[data-sidebar-row]') || li;
+        return null;
+      };
+
+      const attach = (host) => {
+        if (!host || host === currentHost) return;
+        if (mutObs) { mutObs.disconnect(); mutObs = null; }
+        if (resObs) { resObs.disconnect(); resObs = null; }
+        currentHost = host;
+        activeReady = false;
+        hoverVisible = false;
+        host.setAttribute("data-t3-glider-ready", "true");
+
+        hoverPill = host.querySelector('.t3-inspora-hover-pill');
+        if (!hoverPill) {
+          hoverPill = document.createElement("div");
+          hoverPill.className = "t3-inspora-hover-pill";
+          hoverPill.setAttribute("data-t3-inspora-pill", "hover");
+          hoverPill.setAttribute("data-quota-ui-managed", "true");
+          hoverPill.setAttribute("aria-hidden", "true");
+          host.insertBefore(hoverPill, host.firstChild);
+        }
+        activePill = host.querySelector('.t3-inspora-active-pill');
+        if (!activePill) {
+          activePill = document.createElement("div");
+          activePill.className = "t3-inspora-active-pill";
+          activePill.setAttribute("data-t3-inspora-pill", "active");
+          activePill.setAttribute("data-quota-ui-managed", "true");
+          activePill.setAttribute("aria-hidden", "true");
+          host.insertBefore(activePill, hoverPill.nextSibling);
+        }
+
+        host.addEventListener("pointerover", (ev) => {
+          if (currentHost !== host || !hoverPill) return;
+          const row = resolveRow(ev.target, host);
+          if (!row) {
+            hoverPill.style.opacity = "0";
+            hoverVisible = false;
+            return;
+          }
+          const activeRow = findActiveRow(host);
+          if (activeRow && (row === activeRow || row.contains(activeRow) || activeRow.contains(row))) {
+            hoverPill.style.opacity = "0";
+            hoverVisible = false;
+            return;
+          }
+          placePill(hoverPill, host, row, !hoverVisible);
+          hoverVisible = true;
+        }, { passive: true });
+
+        host.addEventListener("pointerleave", () => {
+          if (hoverPill) hoverPill.style.opacity = "0";
+          hoverVisible = false;
+        }, { passive: true });
+
+        mutObs = new MutationObserver(() => scheduleSync(false));
+        mutObs.observe(host, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["aria-current", "data-active"],
+        });
+
+        if (typeof ResizeObserver === "function") {
+          resObs = new ResizeObserver(() => scheduleSync(true));
+          resObs.observe(host);
+        }
+        scheduleSync(true);
+      };
+
+      const ensureAttached = () => {
+        if (currentHost && currentHost.isConnected) return;
+        const sidebar = document.querySelector('[data-slot="sidebar"][data-side="left"]');
+        if (!sidebar) return;
+        const host = sidebar.querySelector('[data-slot="scroll-area-viewport"], [data-slot="sidebar-content"]');
+        if (host) attach(host);
+      };
+
+      ensureAttached();
+      window.setTimeout(ensureAttached, 350);
+      window.setTimeout(ensureAttached, 1200);
+      document.addEventListener("pointerover", (ev) => {
+        if (currentHost && currentHost.isConnected) return;
+        if (ev.target && ev.target.closest && ev.target.closest('[data-slot="sidebar"][data-side="left"]')) {
+          ensureAttached();
+        }
+      }, { passive: true });
+      document.addEventListener("click", (ev) => {
+        if (!currentHost || !currentHost.isConnected) ensureAttached();
+        if (ev.target && ev.target.closest && ev.target.closest('[data-slot="sidebar"][data-side="left"]')) {
+          scheduleSync(false);
+        }
+      }, { passive: true });
+      window.addEventListener("popstate", () => scheduleSync(false));
+    } catch {}
+  }
+
+  function initMicroMotionSuite() {
+    try {
+      const reducedMotion = () =>
+        Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+
+      // 1. Codeblock Copy Specular Sweep + Button Pop (zero idle)
+      document.addEventListener("click", (ev) => {
+        if (reducedMotion()) return;
+        const btn = ev.target && ev.target.closest ? ev.target.closest(".chat-markdown-codeblock-header button") : null;
+        if (!btn) return;
+        const block = btn.closest(".chat-markdown-codeblock");
+        if (!block) return;
+        const label = ((btn.getAttribute("aria-label") || "") + " " + (btn.getAttribute("title") || "") + " " + (btn.textContent || "")).toLowerCase();
+        const isLastHeaderBtn = btn === block.querySelector(".chat-markdown-codeblock-header button:last-of-type");
+        if (!/copy|复制|copied/.test(label) && !isLastHeaderBtn) return;
+        btn.removeAttribute("data-t3-copy-pop");
+        block.removeAttribute("data-t3-copied");
+        void block.offsetWidth;
+        btn.setAttribute("data-t3-copy-pop", "true");
+        block.setAttribute("data-t3-copied", "true");
+        window.setTimeout(() => {
+          btn.removeAttribute("data-t3-copy-pop");
+          block.removeAttribute("data-t3-copied");
+        }, 460);
+      }, { passive: true });
+
+      // 2. New User Message Spring Pop-In + Submit Arrow Lift (active ONLY for 1.2s after send)
+      let freshWindowUntil = 0;
+      let msgObs = null;
+      let msgObsTimer = 0;
+      const stopMsgObs = () => {
+        if (msgObs) { msgObs.disconnect(); msgObs = null; }
+        if (msgObsTimer) { window.clearTimeout(msgObsTimer); msgObsTimer = 0; }
+      };
+      const triggerSendPulse = (composerHost) => {
+        if (reducedMotion()) return;
+        freshWindowUntil = performance.now() + 1200;
+        const submitBtn = composerHost && composerHost.querySelector
+          ? composerHost.querySelector('[data-chat-composer-footer="true"] button[type="submit"]')
+          : document.querySelector('[data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"]');
+        if (submitBtn) {
+          submitBtn.removeAttribute("data-t3-submit-lift");
+          void submitBtn.offsetWidth;
+          submitBtn.setAttribute("data-t3-submit-lift", "true");
+          window.setTimeout(() => submitBtn.removeAttribute("data-t3-submit-lift"), 260);
+        }
+        stopMsgObs();
+        msgObs = new MutationObserver((records) => {
+          if (performance.now() > freshWindowUntil) { stopMsgObs(); return; }
+          for (let i = 0; i < records.length; i += 1) {
+            const added = records[i].addedNodes;
+            for (let j = 0; j < added.length; j += 1) {
+              const n = added[j];
+              if (!n || n.nodeType !== 1) continue;
+              const bubble = n.matches && n.matches("[data-user-message-bubble]")
+                ? n
+                : (n.querySelector ? n.querySelector("[data-user-message-bubble]") : null);
+              if (bubble && !bubble.hasAttribute("data-t3-fresh-msg")) {
+                bubble.setAttribute("data-t3-fresh-msg", "true");
+                window.setTimeout(() => bubble.removeAttribute("data-t3-fresh-msg"), 320);
+                stopMsgObs();
+                return;
+              }
+            }
+          }
+        });
+        if (document.body) msgObs.observe(document.body, { childList: true, subtree: true });
+        msgObsTimer = window.setTimeout(stopMsgObs, 1250);
+      };
+      document.addEventListener("click", (ev) => {
+        const submitBtn = ev.target && ev.target.closest
+          ? ev.target.closest('[data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"]:not(:disabled)')
+          : null;
+        if (submitBtn) triggerSendPulse(submitBtn.closest('[data-slot="composer-host"]'));
+      }, { passive: true });
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
+        const host = ev.target && ev.target.closest ? ev.target.closest('[data-slot="composer-host"]') : null;
+        if (host) triggerSendPulse(host);
+      }, { passive: true });
+
+      // 5. Segmented Toggle-Group Inspora Sliding Pill (Usage / Settings tabs, CNY/USD, 中/EN)
+      const attachedGroups = new WeakSet();
+      const syncGroup = (group, snap) => {
+        if (!group || !group.isConnected) return;
+        const glider = group.querySelector(':scope > .t3-seg-glider');
+        if (!glider) return;
+        const active = group.querySelector('[data-slot="toggle"][data-pressed], [data-slot="toggle"][aria-pressed="true"], button[data-pressed], button[aria-pressed="true"]');
+        if (!active) {
+          glider.style.opacity = "0";
+          return;
+        }
+        const gr = group.getBoundingClientRect();
+        const ar = active.getBoundingClientRect();
+        if (ar.width <= 0 || ar.height <= 0 || gr.width <= 0) {
+          glider.style.opacity = "0";
+          return;
+        }
+        const x = ar.left - gr.left;
+        const y = ar.top - gr.top;
+        if (snap || reducedMotion()) {
+          glider.style.transition = "none";
+          glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+          glider.style.width = ar.width.toFixed(1) + "px";
+          glider.style.height = ar.height.toFixed(1) + "px";
+          void glider.offsetHeight;
+          glider.style.transition = "";
+        } else {
+          glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+          glider.style.width = ar.width.toFixed(1) + "px";
+          glider.style.height = ar.height.toFixed(1) + "px";
+        }
+        glider.style.opacity = "1";
+      };
+      const attachGroup = (group) => {
+        if (!group || attachedGroups.has(group)) return;
+        if (group.getAttribute("orientation") === "vertical" || group.dataset.orientation === "vertical") return;
+        attachedGroups.add(group);
+        group.setAttribute("data-t3-seg-ready", "true");
+        let glider = group.querySelector(':scope > .t3-seg-glider');
+        if (!glider) {
+          glider = document.createElement("div");
+          glider.className = "t3-seg-glider";
+          glider.setAttribute("data-quota-ui-managed", "true");
+          glider.setAttribute("aria-hidden", "true");
+          group.insertBefore(glider, group.firstChild);
+        }
+        const mo = new MutationObserver(() => window.requestAnimationFrame(() => syncGroup(group, false)));
+        mo.observe(group, { subtree: true, attributes: true, attributeFilter: ["data-pressed", "aria-pressed", "class"] });
+        if (typeof ResizeObserver === "function") {
+          const ro = new ResizeObserver(() => syncGroup(group, true));
+          ro.observe(group);
+        }
+        window.requestAnimationFrame(() => syncGroup(group, true));
+      };
+      const scanSegmentedGroups = () => {
+        const groups = document.querySelectorAll('[data-slot="toggle-group"][data-variant="segmented"]');
+        for (let i = 0; i < groups.length; i += 1) attachGroup(groups[i]);
+      };
+      scanSegmentedGroups();
+      window.setTimeout(scanSegmentedGroups, 400);
+      document.addEventListener("pointerover", (ev) => {
+        const g = ev.target && ev.target.closest ? ev.target.closest('[data-slot="toggle-group"][data-variant="segmented"]') : null;
+        if (g) attachGroup(g);
+      }, { passive: true });
+      document.addEventListener("click", (ev) => {
+        const g = ev.target && ev.target.closest ? ev.target.closest('[data-slot="toggle-group"][data-variant="segmented"]') : null;
+        if (g) {
+          attachGroup(g);
+          window.requestAnimationFrame(() => syncGroup(g, false));
+        } else {
+          window.setTimeout(scanSegmentedGroups, 120);
+        }
+      }, { passive: true });
+      window.addEventListener("popstate", () => window.setTimeout(scanSegmentedGroups, 150));
+      // 6. Slow Viscous Liquid Button Ripple on trigger click (zero idle)
+      const RIPPLE_SEL = '[data-workspace-titlebar-controls] button, [data-composer-model-trigger], [data-chat-provider-model-picker="true"], [data-slot="composer-host"] [data-chat-composer-footer="true"] button, [data-thread-details-card] .t3-ctx-compact-btn, [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button';
+      document.addEventListener("click", (ev) => {
+        if (reducedMotion()) return;
+        const btn = ev.target && ev.target.closest ? ev.target.closest(RIPPLE_SEL) : null;
+        if (!btn || btn.disabled) return;
+        btn.removeAttribute("data-t3-liquid-ripple");
+        void btn.offsetWidth;
+        btn.setAttribute("data-t3-liquid-ripple", "true");
+        window.setTimeout(() => btn.removeAttribute("data-t3-liquid-ripple"), 560);
+      }, { passive: true });
+    } catch {}
+  }
+
   window.addEventListener("DOMContentLoaded", () => {
     initLiquidGlass();
+    initInsporaSidebarGlider();
+    initMicroMotionSuite();
     const nativeMatches = () => typeof window.__t3NativeSetLocale === "function" && document.documentElement.lang === getLang();
     if (!nativeMatches()) applyDomI18n(document.body);
     let timer = 0;
@@ -3264,7 +3603,7 @@ function __T3WatchArc({remaining,tone,paceTone,size=15}){const r=5.6,c=2*Math.PI
 function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking,onCompact,compactDisabled}){const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);(0,${reactNs}.useEffect)(()=>{globalThis.__t3QuotaUi?.setCompactHandler?.(onCompact,Boolean(compactDisabled||isWorking));return()=>globalThis.__t3QuotaUi?.setCompactHandler?.(null,!1)},[onCompact,compactDisabled,isWorking]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effProviders=live?live.providers:providers;const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const driverSeen={};for(const p of orderedProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");driverSeen[dk]=(driverSeen[dk]||0)+1;const idx=driverSeen[dk],total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return isWorking?(0,${jsxNs}.jsx)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":"true",style:{display:"none"}}):null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":isWorking?"true":"false",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn t3-tel-working-pill",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:"TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:g.remaining,tone:g.tone,paceTone:g.paceTone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:g.remaining,suffix:"%"})})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)("span",{children:"⚠"}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
 function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeModel,model,Fallback}=props;const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u==="function")u()}},[]);const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(providers)?providers.filter(p=>hasWins(p)||p?.usageLimits?.geminiQuotaWindows?.length):[];const failProvs=Array.isArray(providers)?providers.filter(p=>isProbeFail(p)&&!p.usageLimits?.geminiQuotaWindows?.length).sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1)):[];if(allQuotaProvs.length===0&&failProvs.length===0)return Fallback?(0,${jsxNs}.jsx)(Fallback,{...props}):null;const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));const cells=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"usage","data-quota-ui-managed":"true",children:[orderedProvs.map((prov,pIdx)=>{const isCur=prov.instanceId===providerInstanceId;const mdl=isCur?(activeModel||model||null):null;const split=qApi?.splitSidebarWindows?.(prov,mdl,isCur?2:1);if(!split?.inline.length)return null;const provTitle=prov?.displayName||prov?.driver||"";const mdlShort=mdl?String(mdl).split("/").pop():"";const planLabel=prov?.auth?.label||"";const headerText=mdlShort?provTitle+" · "+mdlShort:provTitle;return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:headerText,children:headerText}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:planLabel||(zh?"完整面板":"Limits")})]}),split.inline.map(group=>(0,${jsxNs}.jsx)("div",{
   className:"t3-tel-card",
-  children:group.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),used:Math.round(w.usedPercent),resetsInMs:null,timeRemaining:null,tone:"ok",paceTone:"neutral"};const ledCls=g.tone==="danger"?"t3-tel-led-danger":(g.tone==="warn"||g.paceTone==="fast")?"t3-tel-led-warn":g.paceTone==="good"?"t3-tel-led-ok":"t3-tel-led-neutral";const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);const resetTxt=g.resetsInMs!==null&&g.resetsInMs>0?(zh?(qApi.fmtDurLong(g.resetsInMs)+"后重置"):("resets in "+qApi.fmtDurLong(g.resetsInMs))):(zh?("已用 "+g.used+"%"):(g.used+"% used"));return(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsxs)("div",{className:"flex min-w-0 items-center gap-1.5",children:[(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:g.remaining,tone:g.tone,paceTone:g.paceTone,size:18}),(0,${jsxNs}.jsx)("span",{className:"truncate text-xs font-medium text-foreground",children:lbl})]}),(0,${jsxNs}.jsx)("span",{className:"shrink-0 font-mono text-sm font-semibold "+(g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"text-foreground"),children:(0,${jsxNs}.jsx)(__T3RollNum,{value:g.remaining,suffix:"%"})})]}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-led-row","aria-hidden":!0,children:cells.map(i=>{const th=i*5,full=g.remaining>=th+5,half=!full&&g.remaining>th;return(0,${jsxNs}.jsx)("span",{className:"t3-tel-led-cell"+(full?" "+ledCls:half?" "+ledCls+" t3-tel-led-half":"")},i)})}),g.timeRemaining!==null&&group!==prov.usageLimits.geminiQuotaWindows?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-pace-track","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-bg"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-fill",style:{width:g.timeRemaining+"%"}}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-needle",style:{left:g.timeRemaining+"%"}})]}):null,(0,${jsxNs}.jsx)("div",{className:"flex items-center justify-between gap-2 text-2xs text-muted-foreground",children:(0,${jsxNs}.jsx)("span",{className:"truncate",children:resetTxt})})]},w.id||lbl)})
+  children:group.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),used:Math.round(w.usedPercent),resetsInMs:null,timeRemaining:null,tone:"ok",paceTone:"neutral"};const ledCls=g.tone==="danger"?"t3-tel-led-danger":(g.tone==="warn"||g.paceTone==="fast")?"t3-tel-led-warn":g.paceTone==="good"?"t3-tel-led-ok":"t3-tel-led-neutral";const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);const resetTxt=g.resetsInMs!==null&&g.resetsInMs>0?(zh?(qApi.fmtDurLong(g.resetsInMs)+"后重置"):("resets in "+qApi.fmtDurLong(g.resetsInMs))):(zh?("已用 "+g.used+"%"):(g.used+"% used"));return(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsxs)("div",{className:"flex min-w-0 items-center gap-1.5",children:[(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:g.remaining,tone:g.tone,paceTone:g.paceTone,size:18}),(0,${jsxNs}.jsx)("span",{className:"truncate text-xs font-medium text-foreground",children:lbl})]}),(0,${jsxNs}.jsx)("span",{className:"shrink-0 font-mono text-sm font-semibold "+(g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"text-foreground"),children:(0,${jsxNs}.jsx)(__T3RollNum,{value:g.remaining,suffix:"%"})})]}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-led-row","aria-hidden":!0,children:cells.map(i=>{const th=i*5,full=g.remaining>=th+5,half=!full&&g.remaining>th;return(0,${jsxNs}.jsx)("span",{className:"t3-tel-led-cell"+(full?" "+ledCls:half?" "+ledCls+" t3-tel-led-half":""),style:{"--led-i":i}},i)})}),g.timeRemaining!==null&&group!==prov.usageLimits.geminiQuotaWindows?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-pace-track","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-bg"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-fill",style:{width:g.timeRemaining+"%"}}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-needle",style:{left:g.timeRemaining+"%"}})]}):null,(0,${jsxNs}.jsx)("div",{className:"flex items-center justify-between gap-2 text-2xs text-muted-foreground",children:(0,${jsxNs}.jsx)("span",{className:"truncate",children:resetTxt})})]},w.id||lbl)})
 },group[0].id)),split.sibling.length>0?(0,${jsxNs}.jsxs)("div",{className:"mt-1 flex flex-col gap-1.5",children:[(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:zh?"其他模型配额池":"Other model pools"}),split.sibling.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok"};const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-sib-row",children:[(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",title:lbl,children:lbl}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-sib-bar",children:(0,${jsxNs}.jsx)("span",{style:{display:"block",height:"100%",borderRadius:"999px",width:Math.max(0,Math.min(100,g.remaining))+"%",background:g.tone==="danger"?"#ef4444":g.tone==="warn"?"#f59e0b":"color-mix(in oklab, var(--foreground) 72%, transparent)"}})}),(0,${jsxNs}.jsx)("span",{className:"text-right font-mono font-medium text-foreground",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:g.remaining,suffix:"%"})})]},w.id||lbl)})]}):null]},prov.instanceId||prov.id||pIdx)}),failProvs.map((prov,pIdx)=>{const provTitle=prov?.displayName||prov?.driver||"";const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(prov.usageLimits?.unavailable,zh):{title:zh?"配额查询失败":"Quota probe failed",detail:String(prov.usageLimits?.unavailable?.message||"")};return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:provTitle,children:provTitle}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:zh?"完整面板":"Limits"})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-diag-card",children:[(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-title",children:"⚠ "+diag.title}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-detail",children:diag.detail})]})]},"fail:"+(prov.instanceId||prov.id||pIdx))})]})}
 function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeTelemetry?.(()=>setTick(x=>x+1));const u3=globalThis.__t3QuotaUi?.subscribeCompact?.(()=>setTick(x=>x+1));return()=>{if(typeof u1==="function")u1();if(typeof u2==="function")u2();if(typeof u3==="function")u3()}},[]);if(!usage)return null;const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const tel=qApi?.getThreadTelemetry?.(environmentId,threadId)||null;const cState=qApi?.getCompactState?.()||{available:!1,disabled:!0};const cs=qApi?.computeContextSplit?qApi.computeContextSplit(usage,tel):{maxTok:usage.maxTokens>0?usage.maxTokens:null,usedTok:usage.usedTokens||0,usedPct:null,lt:null,cachedTok:0,uncachedTok:usage.usedTokens||0,bufTok:0,freeTok:null,pct:()=>0,fmtPct:()=>""};const{maxTok,usedTok,usedPct,lt,cachedTok,uncachedTok,bufTok,freeTok,pct,fmtPct}=cs;const cachePct=tel?.sessionCacheHitPercent??lt?.cacheHitPercent??null;const latestMiss=lt&&lt.cacheHitPercent!==null?Math.max(0,Math.round(100-lt.cacheHitPercent)):null;const rows=[cachedTok>0?{cls:"t3-tel-ctx-seg-cached",lbl:zh?"已缓存上下文":"Cached context",val:qApi?.fmtCompactTok?.(cachedTok,!0),p:fmtPct(cachedTok)}:null,uncachedTok>0?{cls:"t3-tel-ctx-seg-uncached",lbl:zh?"未缓存上下文":"Uncached context",val:qApi?.fmtCompactTok?.(uncachedTok,!0),p:fmtPct(uncachedTok)}:null,bufTok>0?{cls:"t3-tel-ctx-seg-buf",lbl:zh?"自动压缩缓冲":"Autocompact buffer",val:qApi?.fmtCompactTok?.(bufTok,!0),p:fmtPct(bufTok)}:null,freeTok!==null?{cls:"",lbl:zh?"剩余空间":"Free space",val:qApi?.fmtCompactTok?.(freeTok,!0),p:fmtPct(freeTok)}:null].filter(Boolean);return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"context","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"上下文":"Context"}),cState.available?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-ctx-compact-btn"+(usedPct>=90?" is-danger":usedPct>=80?" is-urgent":""),disabled:cState.disabled,title:cState.disabled?(zh?"当前正在生成或暂不可压缩":"Unavailable while running"):(zh?"立即压缩当前会话上下文":"Compact current thread context"),onClick:()=>qApi?.triggerCompact?.(),children:zh?"一键压缩":"Compact"}):null]}),(0,${jsxNs}.jsxs)("div",{className:"flex items-baseline justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-sm font-semibold "+(usedPct>=90?"t3-q-danger":usedPct>=80?"t3-q-warn":"text-foreground"),children:usedPct!==null?(zh?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:["已用 ",(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})]}):(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})," used"]})):(qApi?.fmtCompactTok?.(usedTok,!0)||"0")}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-xs text-muted-foreground",children:(qApi?.fmtCompactTok?.(usedTok,!0)||"0")+(maxTok?" / "+(qApi?.fmtCompactTok?.(maxTok,!0)||""):"")})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-bar",children:[cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:pct(cachedTok)+"%"}}):null,uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:pct(uncachedTok)+"%"}}):null,bufTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-buf",style:{width:pct(bufTok)+"%",marginLeft:"auto"}}):null]}),(0,${jsxNs}.jsx)("div",{className:"flex flex-col gap-1",children:rows.map((r,idx)=>(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-dot "+r.cls,style:r.cls?void 0:{background:"color-mix(in oklab, var(--foreground) 16%, transparent)"}}),(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",children:r.lbl}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-foreground font-medium",children:r.val}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-muted-foreground text-right",children:r.p})]},idx))}),cachePct!==null?(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 pt-0.5 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:zh?"提示词缓存":"Prompt cache"}),(0,${jsxNs}.jsxs)("span",{className:"font-mono text-2xs",children:[latestMiss!==null?(0,${jsxNs}.jsx)("span",{style:{color:"#f59e0b"},children:latestMiss+(zh?"% 未命中":"% miss")}):null,latestMiss!==null?(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground/50",children:" · "}):null,(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:(zh?"平均 ":"avg ")+Math.round(cachePct)+"%"})]})]}):null,tel&&(tel.turnCount>0||tel.toolCallCount>0)?(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:zh?(tel.turnCount+" 轮对话 · "+tel.toolCallCount+" 次工具"+(tel.skillCount>0?" · "+tel.skillCount+" 个技能":"")):(tel.turnCount+" turns · "+tel.toolCallCount+" tools"+(tel.skillCount>0?" · "+tel.skillCount+" skills":""))}) :null]})}`;
 

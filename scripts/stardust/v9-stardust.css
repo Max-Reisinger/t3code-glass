@@ -2203,21 +2203,114 @@ button.t3-tel-btn-danger:hover {
   transition-duration: 90ms !important;
 }
 
-/* Floating Liquid Glass Popover Content Spring Entrance (Never transforms the backdrop-filter host!) */
-@keyframes t3-lg-content-in {
+/* Floating Liquid Glass Popover — 120fps Zero-Gray Slow Liquid Bloom
+   CRITICAL CHROMIUM INVARIANT:
+   - Never animate clip-path, opacity < 1, or transform on a Liquid Glass host (creates Backdrop Root -> muddy gray + per-frame SVG re-raster).
+   - Neutralize Base UI's own starting-style scale/opacity on the 2 SVG Liquid Glass popovers so refraction penetrates at t=0ms.
+   - Animate ONLY GPU-composited opacity on ::before / ::after (rasterized ONCE!) + GPU transform/opacity on inner content (no filter: blur). */
+[data-slot="popover-popup"]:has([data-model-picker-content]),
+[data-slot="popover-popup"]:has([data-thread-details-panel="popover"]) {
+  opacity: 1 !important;
+  scale: none !important;
+  transform: none !important;
+  transition: none !important;
+  will-change: auto !important;
+}
+@keyframes t3-liquid-glass-fade {
   from {
     opacity: 0;
-    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes t3-liquid-content-up {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
   }
   to {
     opacity: 1;
     transform: none;
   }
 }
-[data-slot="popover-popup"]:has([data-model-picker-content]) > [data-slot="popover-viewport"],
+@keyframes t3-liquid-content-down {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -12px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes t3-liquid-menu-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes t3-liquid-ripple-ring {
+  0% {
+    outline: 2px solid rgba(100, 116, 139, 0.42);
+    outline-offset: 0px;
+  }
+  100% {
+    outline: 2px solid rgba(100, 116, 139, 0);
+    outline-offset: 9px;
+  }
+}
+@keyframes t3-liquid-ripple-ring-dark {
+  0% {
+    outline: 2px solid rgba(255, 255, 255, 0.46);
+    outline-offset: 0px;
+  }
+  100% {
+    outline: 2px solid rgba(255, 255, 255, 0);
+    outline-offset: 9px;
+  }
+}
+
+/* Bottom-up Liquid Bloom: Model Picker (static refractive shell + GPU fade on ::before/::after + slow upward content glide) */
+[data-slot="popover-popup"]:has([data-model-picker-content])::before {
+  animation: t3-liquid-glass-fade 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+[data-slot="popover-popup"]:has([data-model-picker-content])::after {
+  animation: t3-liquid-glass-fade 360ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+[data-slot="popover-popup"]:has([data-model-picker-content]) > [data-slot="popover-viewport"] {
+  animation: t3-liquid-content-up 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Top-down Liquid Bloom: Split-screen Details Popover (static refractive shell + GPU fade on ::before/::after + slow downward content glide) */
+[data-thread-details-panel="popover"] [data-thread-details-card]::before {
+  animation: t3-liquid-glass-fade 300ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+[data-thread-details-panel="popover"] [data-thread-details-card]::after {
+  animation: t3-liquid-glass-fade 360ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
 [data-thread-details-panel="popover"] [data-thread-details-card] > * {
-  animation: t3-lg-content-in 180ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-  transform-origin: top center;
+  animation: t3-liquid-content-down 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* General Menus, Selects & Non-SVG Popovers — 120fps GPU Slow Fluid Reveal */
+[data-slot="menu-popup"],
+[data-slot="select-popup"],
+[data-slot="popover-popup"]:not(:has([data-model-picker-content])):not(:has([data-thread-details-panel="popover"])) {
+  animation: t3-liquid-menu-in 340ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Slow Concentric Liquid Surface-Tension Ripple on Trigger Buttons (outline-offset: never clashes with ::after or overflow:hidden!) */
+[data-t3-liquid-ripple="true"] {
+  animation: t3-liquid-ripple-ring 500ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.dark [data-t3-liquid-ripple="true"],
+[data-theme="dark"] [data-t3-liquid-ripple="true"] {
+  animation: t3-liquid-ripple-ring-dark 500ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 /* 3. AI Generating Silver Breathing Rim Beam + Shimmer Text (0% Idle Cost) */
@@ -2389,8 +2482,16 @@ button.t3-tel-btn-danger:hover {
   .t3-roll-strip {
     transition: none !important;
   }
+  [data-slot="popover-popup"]:has([data-model-picker-content])::before,
+  [data-slot="popover-popup"]:has([data-model-picker-content])::after,
   [data-slot="popover-popup"]:has([data-model-picker-content]) > [data-slot="popover-viewport"],
+  [data-thread-details-panel="popover"] [data-thread-details-card]::before,
+  [data-thread-details-panel="popover"] [data-thread-details-card]::after,
   [data-thread-details-panel="popover"] [data-thread-details-card] > *,
+  [data-slot="menu-popup"],
+  [data-slot="select-popup"],
+  [data-slot="popover-popup"]:not(:has([data-model-picker-content])):not(:has([data-thread-details-panel="popover"])),
+  [data-t3-liquid-ripple="true"],
   [data-slot="composer-host"]:has([data-t3-working="true"]),
   [data-slot="composer-host"]:has([data-t3-working="true"])::after,
   .t3-shimmer-text {
@@ -2401,5 +2502,322 @@ button.t3-tel-btn-danger:hover {
     color: inherit !important;
     -webkit-background-clip: initial !important;
     background-clip: initial !important;
+  }
+}
+
+/* ==========================================================================================
+   INSPORA SHARED-ELEMENT DUAL-LAYER SIDEBAR GLIDER (Zero-Idle GPU Glide)
+   - Active Liquid Crystal Pill glides between threads with cubic-bezier(0.22, 1, 0.36, 1)
+   - Hover Ghost Glider follows pointer across rows and fades silently on leave
+   - Anchored inside left sidebar scroll host (scrolls 1:1 natively, zero Backdrop Root risk)
+   ========================================================================================== */
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] {
+  position: relative !important;
+}
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] > :not([data-t3-inspora-pill]) {
+  position: relative;
+  z-index: 1;
+}
+/* Suppress static row backgrounds once live glider is mounted so glass pills shine cleanly underneath */
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] [data-thread-item]:hover,
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] [data-thread-item][data-active="true"],
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] [data-thread-item][aria-current="page"],
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] [data-sidebar-row]:hover,
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] [data-sidebar-row][data-active="true"],
+[data-slot="sidebar"][data-side="left"] [data-t3-glider-ready="true"] [data-sidebar-row][aria-current="page"] {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+
+.t3-inspora-hover-pill,
+.t3-inspora-active-pill {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  border-radius: 12px !important;
+  pointer-events: none !important;
+  z-index: 0 !important;
+  opacity: 0;
+  will-change: transform, width, height, opacity;
+}
+
+/* Hover Ghost Glider — Soft Magnetic Mist Capsule */
+.t3-inspora-hover-pill {
+  background: rgba(15, 23, 42, 0.045) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72) !important;
+  transition:
+    transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 210ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease !important;
+}
+.dark .t3-inspora-hover-pill,
+[data-theme="dark"] .t3-inspora-hover-pill {
+  background: rgba(255, 255, 255, 0.065) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+}
+
+/* Active Liquid Crystal Pill — Sculpted Luminous Capsule + Left Platinum Accent Bar */
+.t3-inspora-active-pill {
+  background: linear-gradient(
+    180deg,
+    rgba(246, 248, 252, 0.96) 0%,
+    rgba(237, 241, 248, 0.90) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1.5px 0 #ffffff,
+    inset 0 -1px 0 rgba(15, 23, 42, 0.03),
+    0 0 0 0.75px rgba(15, 23, 42, 0.07),
+    0 4px 12px -4px rgba(15, 23, 42, 0.10) !important;
+  transition:
+    transform 310ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 310ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 310ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease !important;
+}
+.t3-inspora-active-pill::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 22%;
+  bottom: 22%;
+  width: 2.5px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #475569 0%, #0f172a 100%);
+  opacity: 0.72;
+}
+.dark .t3-inspora-active-pill,
+[data-theme="dark"] .t3-inspora-active-pill {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.13) 0%,
+    rgba(255, 255, 255, 0.08) 100%
+  ) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0 0 0.75px rgba(255, 255, 255, 0.11),
+    0 6px 14px -4px rgba(0, 0, 0, 0.42) !important;
+}
+.dark .t3-inspora-active-pill::before,
+[data-theme="dark"] .t3-inspora-active-pill::before {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(203, 213, 225, 0.72) 100%);
+  opacity: 0.88;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t3-inspora-hover-pill,
+  .t3-inspora-active-pill {
+    transition: none !important;
+  }
+}
+
+/* ==========================================================================================
+   5 SIGNATURE MICRO-MOTION PRIMITIVES (Zero-Idle, Zero Backdrop-Root Risk)
+   1. Codeblock Copy Specular Sweep + Button Morph Pop
+   2. Fresh User Message Bubble Pop-In + Submit Arrow Lift
+   3. 20-Cell Quota LED Staggered Instrument Ignition Wave
+   4. Collapsible Tool / Thinking Smooth Accordion + Chevron Rotate
+   5. Segmented Toggle-Group Inspora Sliding Pill
+   ========================================================================================== */
+
+/* 1. Codeblock Copy Specular Sweep + Button Pop */
+.chat-markdown-codeblock {
+  position: relative;
+  overflow: hidden;
+}
+@keyframes t3-code-copy-sweep {
+  0% {
+    transform: translateX(-115%) skewX(-18deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(135%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+@keyframes t3-copy-btn-pop {
+  0% {
+    transform: scale(0.88) rotate(-10deg);
+  }
+  55% {
+    transform: scale(1.12) rotate(4deg);
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+  }
+}
+.chat-markdown-codeblock[data-t3-copied="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.72) 45%,
+    rgba(226, 232, 240, 0.50) 55%,
+    transparent 100%
+  );
+  animation: t3-code-copy-sweep 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.dark .chat-markdown-codeblock[data-t3-copied="true"]::after,
+[data-theme="dark"] .chat-markdown-codeblock[data-t3-copied="true"]::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.22) 45%,
+    rgba(186, 230, 253, 0.16) 55%,
+    transparent 100%
+  );
+}
+.chat-markdown-codeblock-header button[data-t3-copy-pop="true"] {
+  animation: t3-copy-btn-pop 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* 2. Fresh User Message Spring Pop-In + Submit Arrow Lift */
+@keyframes t3-msg-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+[data-user-message-bubble][data-t3-fresh-msg="true"] {
+  animation: t3-msg-pop-in 240ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  transform-origin: bottom right;
+}
+@keyframes t3-submit-arrow-lift {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  42% {
+    transform: translateY(-3px) scale(1.08);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+[data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"][data-t3-submit-lift="true"] svg {
+  animation: t3-submit-arrow-lift 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 3. 20-Cell Quota LED Staggered Instrument Ignition Wave */
+@keyframes t3-led-ignite {
+  from {
+    opacity: 0.22;
+    transform: scaleY(0.68);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.t3-tel-led-cell {
+  transition:
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--led-i, 0) * 11ms),
+    opacity 220ms ease calc(var(--led-i, 0) * 11ms),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--led-i, 0) * 11ms),
+    box-shadow 220ms ease calc(var(--led-i, 0) * 11ms);
+}
+.t3-tel-led-cell.t3-tel-led-ok,
+.t3-tel-led-cell.t3-tel-led-warn,
+.t3-tel-led-cell.t3-tel-led-danger,
+.t3-tel-led-cell.t3-tel-led-neutral {
+  animation: t3-led-ignite 220ms cubic-bezier(0.22, 1, 0.36, 1) calc(var(--led-i, 0) * 10ms) backwards;
+}
+
+/* 4. Smooth Collapsible Tool / Thinking Accordion */
+[data-slot="collapsible-panel"] {
+  overflow: hidden;
+  transition:
+    height 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease !important;
+}
+[data-slot="collapsible-panel"][data-starting-style],
+[data-slot="collapsible-panel"][data-ending-style] {
+  height: 0 !important;
+  opacity: 0 !important;
+}
+button[aria-expanded] svg {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 5. Segmented Toggle-Group Inspora Sliding Pill */
+[data-slot="toggle-group"][data-variant="segmented"][data-t3-seg-ready="true"] {
+  position: relative !important;
+  background: rgba(15, 23, 42, 0.05) !important;
+  border-radius: 10px !important;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06) !important;
+}
+.dark [data-slot="toggle-group"][data-variant="segmented"][data-t3-seg-ready="true"],
+[data-theme="dark"] [data-slot="toggle-group"][data-variant="segmented"][data-t3-seg-ready="true"] {
+  background: rgba(255, 255, 255, 0.06) !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35) !important;
+}
+[data-slot="toggle-group"][data-variant="segmented"][data-t3-seg-ready="true"] > [data-slot="toggle"] {
+  position: relative;
+  z-index: 1;
+  background: transparent !important;
+  box-shadow: none !important;
+  transition: color 160ms ease, transform 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+[data-slot="toggle-group"][data-variant="segmented"][data-t3-seg-ready="true"] > [data-slot="toggle"]:active:not(:disabled) {
+  transform: scale(0.96);
+}
+.t3-seg-glider {
+  position: absolute !important;
+  top: 0 !important;
+  left: 0 !important;
+  border-radius: 8px !important;
+  pointer-events: none !important;
+  z-index: 0 !important;
+  opacity: 0;
+  will-change: transform, width, height, opacity;
+  background: linear-gradient(180deg, #ffffff 0%, #f5f7fb 100%) !important;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 0 0 0.5px rgba(15, 23, 42, 0.08),
+    0 2px 6px -1px rgba(15, 23, 42, 0.10) !important;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 140ms ease !important;
+}
+.dark .t3-seg-glider,
+[data-theme="dark"] .t3-seg-glider {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.10) 100%) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 0 0 0.5px rgba(255, 255, 255, 0.12),
+    0 2px 8px rgba(0, 0, 0, 0.36) !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-markdown-codeblock[data-t3-copied="true"]::after,
+  .chat-markdown-codeblock-header button[data-t3-copy-pop="true"],
+  [data-user-message-bubble][data-t3-fresh-msg="true"],
+  [data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"][data-t3-submit-lift="true"] svg,
+  .t3-tel-led-cell.t3-tel-led-ok,
+  .t3-tel-led-cell.t3-tel-led-warn,
+  .t3-tel-led-cell.t3-tel-led-danger,
+  .t3-tel-led-cell.t3-tel-led-neutral {
+    animation: none !important;
+  }
+  .t3-tel-led-cell,
+  [data-slot="collapsible-panel"],
+  button[aria-expanded] svg,
+  .t3-seg-glider {
+    transition: none !important;
   }
 }
