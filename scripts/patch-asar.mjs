@@ -2969,11 +2969,11 @@ function patchChatUsageBundle(src) {
   );
   const segMatchV11 = !segMatchLegacy
     ? out.match(
-        /\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{"aria-label":[A-Za-z0-9_$]+\([`"']Usage period[`"']\),variant:[`"']segmented[`"'],[\s\S]{0,240}?\(0,\1\.jsx\)\(([A-Za-z0-9_$]+),\{value:String\([A-Za-z0-9_$]+\.days\),title:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\),children:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\.label\)\}/,
+        /\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{"aria-label":[A-Za-z0-9_$]+\((?:\{\$_hash:[`"'][^`"']+[`"'],\$_tree:)?[`"']Usage period[`"']\}?\),variant:[`"']segmented[`"'],[\s\S]{0,240}?\(0,\1\.jsx\)\(([A-Za-z0-9_$]+),\{value:String\([A-Za-z0-9_$]+\.days\),title:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\),children:[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\.label\)\}/,
       )
     : null;
   const fmtUsdMatchV11 = out.match(
-    /Cost by speed[`"']\)[\s\S]{0,180}?format:[A-Za-z0-9_$]+=>([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+\)/,
+    /Cost by speed[`"']\}?\)[\s\S]{0,180}?format:[A-Za-z0-9_$]+=>([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+\)/,
   );
   const fmtUsdMatchLegacy = !fmtUsdMatchV11
     ? out.match(
@@ -3610,12 +3610,16 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
     const rzHeadMatch = out.match(
       /([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.memo\)\(function\(([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),[\s\S]{0,120}?\{composerDraftTarget:[A-Za-z0-9_$]+,[\s\S]{0,300}?routeThreadRef:([A-Za-z0-9_$]+),[\s\S]{0,300}?activeThread:([A-Za-z0-9_$]+),activeThreadRuns:([A-Za-z0-9_$]+),[\s\S]{0,220}?phase:([A-Za-z0-9_$]+),/,
     );
-    const formEndMatch = out.match(
-      /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+\.Main,[\s\S]{0,650}?\}\)\}\)\}\))(\]\}\)\}\);)/,
-    );
+    const formEndMatch =
+      out.match(
+        /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+\.Main,[\s\S]{0,650}?\}\)\}\)\}\))(\]\}\)\}\);)/,
+      ) ||
+      out.match(
+        /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{"data-chat-composer-main-surface":[`"']true[`"'],[\s\S]{0,950}?\}\)\}\)\}\))(\]\}\)\}\);)/,
+      );
     const threadDetailMatch = out.match(/activeThreadRuns:([A-Za-z0-9_$]+)\?\.runs\?\?/);
     const usageObjMatch = out.match(
-      /(usage:\{)(providerInstanceId:[A-Za-z0-9_$]+,(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:[A-Za-z0-9_$]+,sources:[^,}]+,contextWindow:[A-Za-z0-9_$]+\}\}\),?\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{threadKey:[A-Za-z0-9_$]+,environmentId:([A-Za-z0-9_$]+)\.environmentId)/,
+      /(usage:\{)(providerInstanceId:[A-Za-z0-9_$]+,(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:[A-Za-z0-9_$]+,sources:[^,}]+,contextWindow:[A-Za-z0-9_$]+\}\}(?:,[A-Za-z0-9_$]+:[A-Za-z0-9_$]+)*\),?\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{threadKey:[A-Za-z0-9_$]+,environmentId:([A-Za-z0-9_$]+)\.environmentId)/,
     );
     if (rzHeadMatch && formEndMatch && threadDetailMatch) {
       const [, rzCompName, rzPropsVar, routeRefVar, activeThreadVar, runsVar, phaseVar] = rzHeadMatch;
@@ -3627,7 +3631,7 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
         // Publish live telemetry/context/provider state unconditionally BEFORE React Compiler's composer memo guard
         // so __T3ComposerTelemetryStrip never gets stuck on cached props when only usage/context updates.
         const rzMemoBlockRe = new RegExp(
-          `([,;]\\s*([A-Za-z0-9_$]+);)(?:t\\[\\d+\\]!==[\\s\\S]{0,2800}?\\?\\(\\2=[A-Za-z0-9_$]+\\?\\(0,${jsxNs.replace(/\$/g, "\\$")}\\.jsx\\)\\(${rzCompName.replace(/\$/g, "\\$")},\\{canOperateThread:[\\s\\S]{0,650}?routeThreadRef:([A-Za-z0-9_$]+),[\\s\\S]{0,220}?activeThread:([A-Za-z0-9_$]+),)`,
+          `([,;]\\s*([A-Za-z0-9_$]+);)(?:t\\[\\d+\\]!==[\\s\\S]{0,4800}?\\?\\(\\2=[A-Za-z0-9_$]+\\?\\(0,${jsxNs.replace(/\$/g, "\\$")}\\.jsx\\)\\(${rzCompName.replace(/\$/g, "\\$")},\\{canOperateThread:[\\s\\S]{0,650}?routeThreadRef:([A-Za-z0-9_$]+),[\\s\\S]{0,220}?activeThread:([A-Za-z0-9_$]+),)`,
         );
         const rzMemoMatch = out.match(rzMemoBlockRe);
         if (rzMemoMatch) {
@@ -3657,11 +3661,16 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
             () => `${usageObjMatch[1]}activeModel:${threadObjVar}?.modelSelection?.model??null,${usageObjMatch[2]}`,
           );
         }
-        // Upgrade Right Sidebar: Context Breakdown FIRST and 20-cell LED Fuel Matrix SECOND, while respecting native visibility toggles
+        // Upgrade Right Sidebar: v0.1.13 array layout & v0.1.14 keyed reorderable block map
         out = out.replace(
           /([A-Za-z0-9_$]+)\.usage\?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{\.\.\.([A-Za-z0-9_$]+)\.usage\}\):null,\1\.context&&\4\.usage\.contextWindow\?\(0,\2\.jsx\)\(([A-Za-z0-9_$]+),\{usage:\4\.usage\.contextWindow\}\):null/,
           (_, visV, jNs, duComp, eArg, _ouComp) =>
             `${visV}.context&&${eArg}.usage.contextWindow?(0,${jNs}.jsx)(__T3ContextBreakdownSidebar,{usage:${eArg}.usage.contextWindow,environmentId:${eArg}.environmentId,threadId:${eArg}.threadId}):null,${visV}.usage?(0,${jNs}.jsx)(__T3LedQuotaSidebar,{...${eArg}.usage,Fallback:${duComp}}):null`,
+        );
+        out = out.replace(
+          /usage:([A-Za-z0-9_$]+)\.usage\?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{\.\.\.([A-Za-z0-9_$]+)\.usage,environmentId:\4\.environmentId\}\):null,context:\1\.context&&\4\.usage\.contextWindow\?\(0,\2\.jsx\)\(([A-Za-z0-9_$]+),\{usage:\4\.usage\.contextWindow\}\):null/,
+          (_, visV, jNs, duComp, eArg, _ouComp) =>
+            `usage:${visV}.usage?(0,${jNs}.jsx)(__T3LedQuotaSidebar,{...${eArg}.usage,environmentId:${eArg}.environmentId,Fallback:${duComp}}):null,context:${visV}.context&&${eArg}.usage.contextWindow?(0,${jNs}.jsx)(__T3ContextBreakdownSidebar,{usage:${eArg}.usage.contextWindow,environmentId:${eArg}.environmentId,threadId:${eArg}.threadId}):null`,
         );
         out += `\n${watchArcHelpers}\n`;
       }
@@ -3705,7 +3714,7 @@ function patchTimelineTelemetryBundle(src) {
 
 function patchMainLocaleBundle(src) {
   if (src.includes("__t3NativeSetLocale")) return src;
-  return src.replace(
+  const v13 = src.replace(
     /(function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{if\(([A-Za-z0-9_$]+)\.catalogLocale!==\3\)return;[\s\S]{0,220}?document\.documentElement\.lang=\3;)([\s\S]{0,60}?\}\})(function ([A-Za-z0-9_$]+)\(\)\{\4=[A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\(\)\.language,[\s\S]{0,120}?\})function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{([A-Za-z0-9_$]+)\(\{language:\10\}\)\}function ([A-Za-z0-9_$]+)\(\)\{([A-Za-z0-9_$]+)\(\9\),([A-Za-z0-9_$]+)\(\7\),\7\(\)\}/,
     (
       _,
@@ -3725,6 +3734,13 @@ function patchMainLocaleBundle(src) {
       subFn,
     ) =>
       `${applyHead}try{if((${langArg}==="zh"||${langArg}==="en")&&globalThis.__t3QuotaUi&&globalThis.__t3QuotaUi.getLang()!==${langArg}){window.localStorage.setItem("t3code:quota-ui-lang",${langArg});document.documentElement.dataset.quotaUiLang=${langArg};window.dispatchEvent(new CustomEvent("t3-quota-ui:change",{detail:{lang:${langArg},currency:globalThis.__t3QuotaUi.getCurrency(),rate:globalThis.__t3QuotaUi.getRate()}}))}}catch{}${applyTail}${refreshFnBlock}function ${setLangFn}(${setLangArg}){${saveSettingsFn}({language:${setLangArg}})}globalThis.__t3NativeSetLocale=${setLangFn};function ${initFn}(){${rleFn}(${setLangFn}),${subFn}(${refreshFn}),${refreshFn}();try{const __q=globalThis.__t3QuotaUi;if(__q){const __nativeLang=${getSettingsFn}().language;if(__nativeLang==="zh"||__nativeLang==="en"){if(__q.getLang()!==__nativeLang){window.localStorage.setItem("t3code:quota-ui-lang",__nativeLang);document.documentElement.dataset.quotaUiLang=__nativeLang}}else if((!__nativeLang||__nativeLang==="system")&&!window.localStorage.getItem("t3code:quota-ui-native-lang-seeded")){window.localStorage.setItem("t3code:quota-ui-native-lang-seeded","1");if(__q.getLang()==="zh")${setLangFn}("zh")}}}catch{}}`,
+  );
+  if (v13 !== src) return v13;
+  // v0.1.14+ runtime-*.js locale provider bridge
+  return src.replace(
+    /(return [A-Za-z0-9_$]+\.current\?\?=new [A-Za-z0-9_$]+,)(\(0,[A-Za-z0-9_$]+\.jsxs\)\([A-Za-z0-9_$]+,\{locale:[^}]+?,setLocale:([A-Za-z0-9_$]+),setRegion:[A-Za-z0-9_$]+,setEnableI18n:[A-Za-z0-9_$]+,i18nStore:)/,
+    (_, retPrefix, jsxTail, setLocVar) =>
+      `${retPrefix}(globalThis.__t3NativeSetLocale=l=>{try{${setLocVar}(l==="zh"?"zh-CN":"en")}catch{}}),${jsxTail}`,
   );
 }
 
@@ -4678,12 +4694,22 @@ const layerAssetRoute =`;
     );
   }
 
-  // 5. v0.1.13+ Native Antigravity / Gemini Live Quota Poller (restores Gemini & Claude quota pools removed from v0.1.13 runtimeLayer)
-  if (
-    out.includes("const makeAntigravityProvider =") &&
-    out.includes("enrichSnapshot: ({ publishSnapshot }) => changes$1(metadata).pipe(runForEach((state) => options.stampIdentity(state.draft).pipe(flatMap(publishSnapshot))))") &&
-    !out.includes("__t3FetchAgyQuotaV13")
-  ) {
+  // 5. v0.1.13+ Native Antigravity / Gemini Live Quota Poller (dynamically extracts get/update/enrichSnapshot for 0.1.13 & 0.1.14+)
+  const agyDefIdx = out.indexOf("const makeAntigravityProvider =");
+  const agyEnrichMatch =
+    agyDefIdx !== -1
+      ? out
+          .slice(agyDefIdx, agyDefIdx + 28000)
+          .match(
+            /enrichSnapshot:\s*\(\{\s*publishSnapshot\s*\}\)\s*=>\s*([^\n]+runForEach\(\(state\)\s*=>\s*options\.stampIdentity\(state\.draft\)\.pipe\(flatMap\(publishSnapshot\)\)\)\))/,
+          )
+      : null;
+  if (agyDefIdx !== -1 && agyEnrichMatch && !out.includes("__t3FetchAgyQuotaV13")) {
+    const agyBody = out.slice(agyDefIdx, agyDefIdx + 28000);
+    const agyGetFn = agyBody.match(/\b(get(?:\$\d+)?)\(metadata\)/)?.[1] || "get$6";
+    const agyUpdateFn = agyBody.match(/\b(update(?:\$\d+)?)\(metadata,/)?.[1] || "update$4";
+    const agyEnrichFull = agyEnrichMatch[0];
+    const agyEnrichExpr = agyEnrichMatch[1];
     out = out.replace(
       /const provider = yield\* makeAntigravityProvider\(settings, \{\s*environment: processEnvironment,/,
       (m) => m.replace("environment: processEnvironment,", "profileDirectory,\n\t\t\tenvironment: processEnvironment,"),
@@ -4699,7 +4725,7 @@ const layerAssetRoute =`;
 		authType: options.auth?.type,
 		caches: __t3AgyQuotaCaches
 	});
-	const __t3ApplyAgyQuotaOnce = get$6(metadata).pipe(
+	const __t3ApplyAgyQuotaOnce = ${agyGetFn}(metadata).pipe(
 		flatMap((beforeState) => {
 			if (!settings.enabled || beforeState.draft.auth.status === "unauthenticated") return void_;
 			const beforeRev = beforeState.authRevision;
@@ -4732,7 +4758,7 @@ const layerAssetRoute =`;
 					}
 					const sig = JSON.stringify({ w: limits.windows || [], u: limits.unavailable || null, gemini: limits.geminiQuotaWindows });
 					if (sig === __t3AgyLastWindowsSig) return void_;
-					return update$4(metadata, (state) => {
+					return ${agyUpdateFn}(metadata, (state) => {
 						if (state.authRevision !== beforeRev || state.draft.auth.status === "unauthenticated") return state;
 						__t3AgyLastWindowsSig = sig;
 						return {
@@ -4750,13 +4776,16 @@ const layerAssetRoute =`;
 		: forever(__t3ApplyAgyQuotaOnce.pipe(flatMap(() => sleep("60 seconds"))));
 	const managed = yield* makeManagedServerProvider({
 		quotaFromProviderDraft: true,`;
+    const agyManagedIdx = out.indexOf("\tconst managed = yield* makeManagedServerProvider({", agyDefIdx);
+    if (agyManagedIdx !== -1 && agyManagedIdx < agyDefIdx + 28000) {
+      out =
+        out.slice(0, agyManagedIdx) +
+        agyQuotaPollerBlock +
+        out.slice(agyManagedIdx + "\tconst managed = yield* makeManagedServerProvider({".length);
+    }
     out = out.replace(
-      /\tconst managed = yield\* makeManagedServerProvider\(\{/,
-      () => agyQuotaPollerBlock,
-    );
-    out = out.replace(
-      "enrichSnapshot: ({ publishSnapshot }) => changes$1(metadata).pipe(runForEach((state) => options.stampIdentity(state.draft).pipe(flatMap(publishSnapshot))))",
-      () => `enrichSnapshot: ({ publishSnapshot }) => all([\n\t\tchanges$1(metadata).pipe(runForEach((state) => options.stampIdentity(state.draft).pipe(flatMap(publishSnapshot)))),\n\t\t__t3AgyQuotaLoop\n\t], { concurrency: "unbounded" })`,
+      agyEnrichFull,
+      () => `enrichSnapshot: ({ publishSnapshot }) => all([\n\t\t${agyEnrichExpr},\n\t\t__t3AgyQuotaLoop\n\t], { concurrency: "unbounded" })`,
     );
     out = out.replace(
       /const clearAccountMetadata = fn\("AntigravityProvider\.clearAccountMetadata"\)\(function\* \(\) \{([\s\S]{0,600}?)supportsTextGeneration: false/,
@@ -5220,8 +5249,9 @@ async function main() {
   if (needsDraftQuota && quotaPublisherBundle) {
     const pubText = readText(quotaPublisherBundle);
     const pubUpdated = pubText.replace(
-      "}, state.snapshot.usageLimits);\n\t\t\tif (equals(state.snapshot, merged))",
-      "}, input.quotaFromProviderDraft ? nextSnapshot.usageLimits : state.snapshot.usageLimits);\n\t\t\tif (equals(state.snapshot, merged))",
+      /\}, state\.snapshot\.usageLimits\);(\s*if \()(state\.published && )?(equals\(state\.snapshot, merged\)\))/,
+      (_, ifPrefix, pubGuard = "", eqTail) =>
+        `}, input.quotaFromProviderDraft ? nextSnapshot.usageLimits : state.snapshot.usageLimits);${ifPrefix}${pubGuard}${eqTail}`,
     );
     if (pubUpdated.includes("input.quotaFromProviderDraft ? nextSnapshot.usageLimits")) {
       writeTextIfChanged(quotaPublisherBundle, pubUpdated, "server-runtime");
