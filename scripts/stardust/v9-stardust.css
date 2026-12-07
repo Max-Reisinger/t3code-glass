@@ -1055,46 +1055,6 @@ button.t3-tel-btn-warn:hover {
 button.t3-tel-btn-danger:hover {
   background: color-mix(in oklab, #ef4444 20%, transparent);
 }
-.t3-ctx-compact-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 0.5px solid var(--v9-hair, color-mix(in oklab, var(--border) 80%, transparent));
-  background: var(--v9-fill, color-mix(in oklab, var(--foreground) 6%, transparent));
-  color: var(--v9-fg, var(--foreground));
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
-}
-.t3-ctx-compact-btn:hover:not(:disabled) {
-  background: color-mix(in oklab, var(--foreground) 12%, transparent);
-}
-.t3-ctx-compact-btn.is-urgent {
-  border-color: color-mix(in oklab, #f59e0b 45%, transparent);
-  background: color-mix(in oklab, #f59e0b 14%, transparent);
-  color: #f59e0b;
-}
-.t3-ctx-compact-btn.is-urgent:hover:not(:disabled) {
-  background: color-mix(in oklab, #f59e0b 22%, transparent);
-}
-.t3-ctx-compact-btn.is-danger {
-  border-color: color-mix(in oklab, #ef4444 50%, transparent);
-  background: color-mix(in oklab, #ef4444 15%, transparent);
-  color: #ef4444;
-}
-.t3-ctx-compact-btn.is-danger:hover:not(:disabled) {
-  background: color-mix(in oklab, #ef4444 23%, transparent);
-}
-.t3-ctx-compact-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
 .t3-tel-mini-bar {
   position: relative;
   display: inline-flex;
@@ -1110,6 +1070,9 @@ button.t3-tel-btn-danger:hover {
   flex-direction: column;
   gap: 8px;
   padding: 10px 10px 8px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   border-top: 1px solid color-mix(in oklab, var(--border) 65%, transparent);
   font-variant-numeric: tabular-nums;
 }
@@ -1245,6 +1208,129 @@ button.t3-tel-btn-danger:hover {
   height: 7px;
   border-radius: 2px;
   flex-shrink: 0;
+}
+.t3-tel-speed-head {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+  font-size: 12px;
+}
+.t3-tel-speed-val {
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.t3-tel-speed-num-wrap {
+  line-height: 1.2;
+}
+.t3-tel-speed-unit {
+  margin-left: 0.25em;
+  font-weight: 400;
+  color: var(--muted-foreground);
+}
+.t3-tel-spark {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+.t3-tel-spark-bar {
+  width: 2.5px;
+  border-radius: 1.5px;
+  background: color-mix(in oklab, var(--foreground) 26%, transparent);
+}
+.t3-tel-spark-bar.is-latest {
+  background: #10b981;
+}
+.dark .t3-tel-spark-bar.is-latest,
+[data-theme="dark"] .t3-tel-spark-bar.is-latest {
+  background: #34d399;
+}
+.t3-tel-speed-detail {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  gap: 7px;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.35;
+}
+.t3-tel-speed-detail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.t3-tel-speed-detail-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.t3-tel-speed-detail-k {
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.t3-tel-speed-detail-v {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  color: var(--foreground);
+  font-weight: 500;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.t3-tel-speed-detail-u {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+.t3-tel-speed-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.t3-tel-speed-kpi-grid.has-top-border {
+  padding-top: 7px;
+  border-top: 0.5px solid color-mix(in oklab, var(--foreground) 9%, transparent);
+}
+.t3-tel-speed-kpi-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.t3-tel-speed-kpi-cell:nth-child(2) {
+  align-items: center;
+  text-align: center;
+}
+.t3-tel-speed-kpi-cell:nth-child(3) {
+  align-items: flex-end;
+  text-align: right;
+}
+.t3-tel-speed-kpi-k {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.t3-tel-speed-kpi-v {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.t3-tel-speed-kpi-u {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--muted-foreground);
+  margin-left: 2px;
 }
 .t3-tel-sib-row {
   display: grid;
@@ -1454,27 +1540,6 @@ button.t3-tel-btn-danger:hover {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
     inset 0 0 0 0.75px rgba(255, 255, 255, 0.08);
-}
-
-/* Liquid Glass Pill for Compact Button */
-[data-thread-details-card] .t3-ctx-compact-btn:not(.is-urgent):not(.is-danger) {
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.64);
-  border-color: rgba(15, 23, 42, 0.10);
-  box-shadow: inset 0 1px 0 #ffffff, 0 2px 8px rgba(15, 23, 42, 0.09);
-}
-[data-thread-details-card] .t3-ctx-compact-btn:not(.is-urgent):not(.is-danger):hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.84);
-}
-.dark [data-thread-details-card] .t3-ctx-compact-btn:not(.is-urgent):not(.is-danger),
-[data-theme="dark"] [data-thread-details-card] .t3-ctx-compact-btn:not(.is-urgent):not(.is-danger) {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.16);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 8px rgba(0, 0, 0, 0.36);
-}
-.dark [data-thread-details-card] .t3-ctx-compact-btn:not(.is-urgent):not(.is-danger):hover:not(:disabled),
-[data-theme="dark"] [data-thread-details-card] .t3-ctx-compact-btn:not(.is-urgent):not(.is-danger):hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.19);
 }
 
 /* Reduced Transparency Accessibility Fallback */
@@ -2147,11 +2212,6 @@ button.t3-tel-btn-danger:hover {
     0 6px 16px -4px rgba(0, 0, 0, 0.42) !important;
 }
 
-/* 4b. Improve Compact Button Legibility in Disabled State */
-[data-thread-details-card] .t3-ctx-compact-btn:disabled {
-  opacity: 0.68 !important;
-}
-
 @media (prefers-reduced-transparency: reduce) {
   [data-preview-panel-mode="inline"]:has([data-side-chat-pane]),
   [data-user-message-bubble] {
@@ -2171,7 +2231,6 @@ button.t3-tel-btn-danger:hover {
 [data-workspace-titlebar-controls] button,
 [data-slot="composer-host"] [data-chat-composer-footer="true"] button,
 [data-composer-model-trigger],
-[data-thread-details-card] .t3-ctx-compact-btn,
 [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button {
   transition:
     transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -2181,7 +2240,6 @@ button.t3-tel-btn-danger:hover {
 [data-workspace-titlebar-controls] button:active:not(:disabled),
 [data-slot="composer-host"] [data-chat-composer-footer="true"] button:active:not(:disabled),
 [data-composer-model-trigger]:active:not(:disabled),
-[data-thread-details-card] .t3-ctx-compact-btn:active:not(:disabled),
 [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button:active:not(:disabled) {
   transform: scale(0.955) translateY(0.5px) !important;
   transition-duration: 90ms !important;
@@ -2466,6 +2524,9 @@ button.t3-tel-btn-danger:hover {
   display: inline-block;
   line-height: 1.2em;
 }
+.t3-roll-sfx {
+  white-space: pre;
+}
 
 /* Accessibility: Honor macOS / OS Reduced Motion */
 @media (prefers-reduced-motion: reduce) {
@@ -2474,7 +2535,6 @@ button.t3-tel-btn-danger:hover {
   [data-workspace-titlebar-controls] button,
   [data-slot="composer-host"] [data-chat-composer-footer="true"] button,
   [data-composer-model-trigger],
-  [data-thread-details-card] .t3-ctx-compact-btn,
   [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button,
   [data-slot="sidebar"][data-side="left"] [data-thread-item],
   [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"],

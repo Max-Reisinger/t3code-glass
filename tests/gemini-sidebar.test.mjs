@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchAntigravityQuotaWithDiagnostics, buildInjectedAssets } from "../scripts/patch-asar.mjs";
+import { fetchAntigravityQuotaWithDiagnostics, buildInjectedAssets, patchChatTopbarBundle, patchServerBundle, patchQuotaPublisherBundle } from "../scripts/patch-asar.mjs";
 import vm from "node:vm";
 
 const reset = "2026-12-08T06:51:10Z";
@@ -78,4 +78,312 @@ test("groups both rows in the same sidebar card, including for inactive provider
   assert.deepEqual(api.splitSidebarWindows(p, "gemini-4-neon", 2).sibling.map(w => w.id).join(), other.id);
   delete limits.geminiQuotaWindows;
   assert.deepEqual(ids(api.splitSidebarWindows(p, "gemini-4-neon", 2)), [["gemini-session"]]);
+});
+
+function telemetryApi() {
+  const runtime = buildInjectedAssets("zh").runtimeJsText;
+  const start = runtime.indexOf("function __parseTs(");
+  const end = runtime.indexOf("function computeContextSplit(", start);
+  return vm.runInNewContext(
+    runtime.slice(start, end) + "\n({ computeThreadTelemetry, fmtTpsNum, fmtTps })",
+  );
+}
+
+test("computes time-weighted session average tok/s across turns while excluding tool wait and in-flight turns", () => {
+  const api = telemetryApi();
+
+  // Empty thread returns null average and zero counters
+  const empty = api.computeThreadTelemetry({ providerTurns: [], runs: [], turnItems: [] });
+  assert.equal(empty.sessionAvgGenerationTps, null);
+  assert.equal(empty.sessionAvgEndToEndTps, null);
+  assert.equal(empty.sessionMinGenerationTps, null);
+  assert.equal(empty.sessionMaxGenerationTps, null);
+  assert.equal(empty.sessionAvgTtftMs, null);
+  assert.deepEqual(Array.from(empty.sessionSpeedSeries), []);
+  assert.equal(empty.sessionSpeedTurnCount, 0);
+  assert.equal(empty.latestWithSpeed, null);
+
+  // Single completed turn matches its generationTps exactly
+  const single = api.computeThreadTelemetry({
+    providerTurns: [
+      {
+        id: "pt-1",
+        status: "completed",
+        startedAt: 1000,
+        completedAt: 3000,
+        turnTokenUsage: { inputTokens: 500, cachedInputTokens: 400, outputTokens: 120 },
+      },
+    ],
+    turnItems: [
+      { providerTurnId: "pt-1", type: "assistant_message", startedAt: 1200, completedAt: 2700 },
+    ],
+  });
+  assert.equal(single.sessionSpeedTurnCount, 1);
+  assert.equal(single.sessionTotalOutputTokens, 120);
+  assert.equal(single.sessionTotalGenMs, 1500);
+  assert.equal(single.sessionAvgGenerationTps, 80);
+  assert.equal(single.sessionAvgGenerationTps, single.byProviderTurnId.get("pt-1").generationTps);
+  assert.equal(single.sessionMinGenerationTps, 80);
+  assert.equal(single.sessionMaxGenerationTps, 80);
+  assert.equal(single.sessionAvgTtftMs, 200);
+  assert.equal(single.sessionSpeedSeries.length, 1);
+  assert.equal(single.latestWithSpeed.providerTurnId, "pt-1");
+
+  // Multi-turn: short fast turn (20 tok / 0.2s = 100 tok/s) + long slow turn with tool wait (1000 tok / 20s gen, 30s wall)
+  // + fallback turn without turnItems (300 tok / 5s = 60 tok/s)
+  // + ignored turns: running, pending, zero output, sub-100ms duration
+  const multi = api.computeThreadTelemetry({
+    providerTurns: [
+      {
+        id: "pt-short",
+        status: "completed",
+        startedAt: 10_000,
+        completedAt: 10_200,
+        turnTokenUsage: { outputTokens: 20 },
+      },
+      {
+        id: "pt-long",
+        status: "completed",
+        startedAt: 20_000,
+        completedAt: 50_000,
+        turnTokenUsage: { outputTokens: 1000 },
+      },
+      {
+        id: "pt-fallback",
+        status: "interrupted",
+        startedAt: 60_000,
+        completedAt: 65_000,
+        tokenUsage: { outputTokens: 300 },
+      },
+      {
+        id: "pt-running",
+        status: "running",
+        startedAt: 70_000,
+        completedAt: 71_000,
+        turnTokenUsage: { outputTokens: 9999 },
+      },
+      {
+        id: "pt-pending",
+        status: "pending",
+        startedAt: 72_000,
+        completedAt: 73_000,
+        turnTokenUsage: { outputTokens: 500 },
+      },
+      {
+        id: "pt-zero",
+        status: "completed",
+        startedAt: 74_000,
+        completedAt: 76_000,
+        turnTokenUsage: { outputTokens: 0 },
+      },
+      {
+        id: "pt-tiny-dur",
+        status: "completed",
+        startedAt: 77_000,
+        completedAt: 77_050,
+        turnTokenUsage: { outputTokens: 40 },
+      },
+    ],
+    turnItems: [
+      { providerTurnId: "pt-short", type: "assistant_message", startedAt: 10_000, completedAt: 10_200 },
+      { providerTurnId: "pt-long", type: "reasoning", startedAt: 20_000, completedAt: 25_000 },
+      { providerTurnId: "pt-long", type: "tool_call", startedAt: 25_000, completedAt: 35_000 },
+      { providerTurnId: "pt-long", type: "assistant_message", startedAt: 35_000, completedAt: 50_000 },
+    ],
+  });
+
+  // Total output = 20 + 1000 + 300 = 1320; Total gen = 200 + (5000 + 15000) + 5000 = 25200ms
+  // Weighted avg = 1320 / 25.2 ≈ 52.381 (not arithmetic mean ~70)
+  // Wall total = 200 + 30000 + 5000 = 35200ms => E2E avg = 1320 / 35.2 = 37.5
+  assert.equal(multi.sessionSpeedTurnCount, 3);
+  assert.equal(multi.sessionTotalOutputTokens, 1320);
+  assert.equal(multi.sessionTotalGenMs, 25_200);
+  assert.ok(Math.abs(multi.sessionAvgGenerationTps - (1320 / 25.2)) < 1e-9);
+  assert.ok(Math.abs(multi.sessionAvgEndToEndTps - (1320 / 35.2)) < 1e-9);
+  assert.equal(multi.sessionMinGenerationTps, 50);
+  assert.equal(multi.sessionMaxGenerationTps, 100);
+  assert.equal(multi.sessionAvgTtftMs, 0);
+  assert.deepEqual(
+    Array.from(multi.sessionSpeedSeries, (x) => Math.round(x.tps)),
+    [100, 50, 60],
+  );
+  assert.equal(multi.latestWithSpeed.providerTurnId, "pt-fallback");
+  assert.equal(multi.latestWithSpeed.generationTps, 60);
+
+  // Series caps at latest 8 turns in chronological order
+  const manyTurns = Array.from({ length: 10 }, (_, idx) => ({
+    id: `pt-m-${idx}`,
+    status: "completed",
+    startedAt: (idx + 1) * 10_000,
+    completedAt: (idx + 1) * 10_000 + 1000,
+    turnTokenUsage: { outputTokens: (idx + 1) * 10 },
+  }));
+  const capped = api.computeThreadTelemetry({ providerTurns: manyTurns, turnItems: [] });
+  assert.equal(capped.sessionSpeedTurnCount, 10);
+  assert.deepEqual(
+    Array.from(capped.sessionSpeedSeries, (x) => Math.round(x.tps)),
+    [30, 40, 50, 60, 70, 80, 90, 100],
+  );
+
+  // Formatting consistency between fmtTpsNum and fmtTps
+  assert.equal(api.fmtTpsNum(0), "");
+  assert.equal(api.fmtTpsNum(NaN), "");
+  assert.equal(api.fmtTpsNum(8.44), "8.4");
+  assert.equal(api.fmtTps(8.44, false), "8.4 tok/s");
+  assert.equal(api.fmtTpsNum(52.381), "52");
+  assert.equal(api.fmtTps(52.381, true), "52 t/s");
+});
+
+test("patchChatTopbarBundle injects avg-tps sidebar breakdown for both v0.1.13 and v0.1.14 layouts", () => {
+  const makeFixture = (sidebarExpr) => `
+    var X=(0,R.memo)(function(e){let t=(0,Q.c)(2),{activeThreadEnvironmentId:a}=e;return ${JSON.stringify("x".repeat(160))}});
+    var C=(0,R.memo)(function(p){let t=(0,Q.c)(4),{composerDraftTarget:d,routeThreadRef:r,activeThread:at,activeThreadRuns:rn,phase:ph,z:z1}=p;return (0,J.jsx)("div",{children:(0,J.jsxs)("form",{"data-chat-composer-form":"true",...x,children:[h,(0,J.jsx)("div",{className:"relative",children:(0,J.jsx)(M.Main,{children:(0,J.jsx)("div",{children:null})})})]})});});
+    function View(e){let td=e.td,rn={activeThreadRuns:td?.runs??[]};const top=(0,J.jsx)(X,{activeThreadEnvironmentId:e.environmentId,activeThreadId:e.id,x:1});const comp=(0,J.jsx)(C,{canOperateThread:!0,routeThreadRef:e.ref,activeThread:e.at});const u={usage:{providerInstanceId:pid,providers:provs,sources:srcs,contextWindow:cw}};const side=[${sidebarExpr}];return [top,comp,u,side]}
+  `;
+
+  const v13Src = makeFixture(
+    `n.usage?(0,J.jsx)(OG,{...e.usage}):null,n.context&&e.usage.contextWindow?(0,J.jsx)(jG,{usage:e.usage.contextWindow}):null`,
+  );
+  const v14Src = makeFixture(
+    `{usage:n.usage?(0,J.jsx)(OG,{...e.usage,environmentId:e.environmentId}):null,context:n.context&&e.usage.contextWindow?(0,J.jsx)(jG,{usage:e.usage.contextWindow}):null}`,
+  );
+
+  for (const [label, src] of [["v0.1.13", v13Src], ["v0.1.14", v14Src]]) {
+    const patched = patchChatTopbarBundle(src);
+    assert.ok(patched.includes("function __T3ContextBreakdownSidebar("), `${label}: missing sidebar component`);
+    assert.ok(patched.includes('"data-thread-details-metric":"avg-tps"'), `${label}: missing avg-tps metric row`);
+    assert.ok(patched.includes('"data-thread-details-metric":"avg-tps-detail"'), `${label}: missing always-visible avg-tps detail card`);
+    assert.ok(patched.includes("t3-tel-speed-head"), `${label}: missing flush speed header`);
+    assert.ok(patched.includes("t3-tel-speed-unit"), `${label}: missing separated tok/s unit span`);
+    assert.ok(patched.includes("t3-tel-spark"), `${label}: missing mini sparkbars`);
+    assert.ok(patched.includes("t3-tel-speed-kpi-grid"), `${label}: missing 3-col KPI grid`);
+    assert.ok(patched.includes("首字延迟"), `${label}: missing clean TTFT label`);
+    assert.ok(patched.includes("工具调用"), `${label}: missing tool count KPI cell`);
+    assert.ok(patched.includes("sessionAvgGenerationTps!=null"), `${label}: missing telemetry-only fallback guard`);
+    assert.ok(patched.includes("(0,J.jsx)(__T3ContextBreakdownSidebar,{usage:e.usage.contextWindow,environmentId:e.environmentId,threadId:e.threadId})"), `${label}: sidebar replacement missed`);
+    assert.ok(patched.includes("__T3RollNum,{value:avgTpsNum}"), `${label}: missing rolling number for avg tok/s`);
+    assert.ok(!patched.includes("t3-tel-speed-trigger") && !patched.includes("aria-expanded"), `${label}: collapse/expand toggle should be removed`);
+    assert.ok(!patched.includes('(zh?"最近 ":"last ")+latestTpsNum'), `${label}: ambiguous inline latest label should be removed`);
+    assert.ok(!patched.includes("t3-ctx-compact-btn") && !patched.includes("一键压缩"), `${label}: one-click compact button should be removed`);
+  }
+
+  const assets = buildInjectedAssets("zh");
+  assert.ok(!assets.runtimeJsText.includes("triggerCompact"), "runtime should not expose removed triggerCompact");
+  assert.ok(!assets.cssText.includes(".t3-ctx-compact-btn"), "css should not contain removed compact button styles");
+  assert.ok(!assets.cssText.includes("calc(100% + 10px)"), "css must not use negative-margin width expansion inside ScrollArea");
+  assert.ok(!assets.cssText.includes(".t3-tel-speed-trigger"), "css should not contain removed speed trigger styles");
+  assert.ok(assets.cssText.includes(".t3-roll-sfx {\n  white-space: pre;\n}"), "css should preserve leading space in rolling number suffix");
+  assert.ok(assets.cssText.includes(".t3-tel-speed-kpi-grid"), "css should style 3-col KPI grid");
+  assert.ok(assets.cssText.includes(".t3-tel-spark-bar.is-latest"), "css should style sparkbar latest bar");
+});
+
+test("server quota patches prevent v0.1.14 refreshUsage collision, stale sig deadlock, and geminiQuotaWindows loss", () => {
+  const makeServerFixture = (withNativeRefresh) => `
+const makeAntigravityProvider = fn("makeAntigravityProvider")(function* (settings, options) {
+\tconst getSnapshot = get$7(metadata).pipe(flatMap((state) => options.stampIdentity(state.draft)));
+\t${withNativeRefresh ? 'const refreshUsage = fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {\n\t\tif (!options.probeUsage) return;\n\t});' : ""}
+\tconst managed = yield* makeManagedServerProvider({
+\t\tgetSettings: succeed(settings),
+\t\tenrichSnapshot: ({ publishSnapshot }) => merge$2(changes$1(metadata)).pipe(runForEach((state) => options.stampIdentity(state.draft).pipe(flatMap(publishSnapshot))))
+\t});
+\tconst clearAccountMetadata = fn("AntigravityProvider.clearAccountMetadata")(function* () {
+\t\tif (!settings.enabled) return;
+\t\tconst x = { supportsTextGeneration: false };
+\t});
+});
+const provider = yield* makeAntigravityProvider(settings, {
+\tenvironment: processEnvironment,
+});
+`;
+
+  const v14Patched = patchServerBundle(makeServerFixture(true));
+  assert.ok(
+    v14Patched.includes('const refreshUsage = fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {\n\t\treturn;'),
+    "v0.1.14 native refreshUsage must be short-circuited",
+  );
+  assert.ok(!v14Patched.includes("__t3AgyLastWindowsSig"), "stale closure sig cache must be removed");
+  assert.ok(v14Patched.includes("if (sig === __t3QuotaSig(prevLim)) return void_;"), "must compare against live draft.usageLimits");
+  assert.ok(v14Patched.includes("__t3AgyGeminiFailStreak"), "must retain geminiQuotaWindows across transient Hub blips");
+
+  const v13Patched = patchServerBundle(makeServerFixture(false));
+  assert.ok(v13Patched.includes("quotaFromProviderDraft: true"), "v0.1.13 server patch must still apply cleanly");
+  assert.ok(v13Patched.includes("__t3AgyGeminiFailStreak"), "v0.1.13 must include geminiQuotaWindows retention");
+
+  const runtimeLayerFixture = `
+function resolveUsageLimitsAfterProbe(input) {
+\tconst { published, probed } = input;
+\tif (probed?.unavailable?.reason === "probeFailed" && published && !published.unavailable) return published;
+\tif (published && probed && !published.unavailable && !probed.unavailable && Date.parse(published.checkedAt) > Date.parse(probed.checkedAt)) return {
+\t\t...probed,
+\t\tcheckedAt: published.checkedAt,
+\t\twindows: published.windows
+\t};
+\treturn probed;
+}
+const merged = withUsageLimits({ ...nextSnapshot }, state.snapshot.usageLimits);
+if (state.published && equals(state.snapshot, merged)) return [null, state];
+`;
+  const patchedRuntime = patchQuotaPublisherBundle(runtimeLayerFixture);
+  assert.ok(patchedRuntime.includes("input.quotaFromProviderDraft ? nextSnapshot.usageLimits"), "must preserve draft quota publish hook");
+  const resolveFn = vm.runInNewContext(
+    patchedRuntime.slice(0, patchedRuntime.indexOf("const merged =")) + "\nresolveUsageLimitsAfterProbe",
+  );
+  const mergedLimits = resolveFn({
+    published: {
+      checkedAt: "2026-12-07T02:05:00.000Z",
+      windows: [{ id: "gemini-session", usedPercent: 10 }],
+      geminiQuotaWindows: [{ id: "gemini-weekly", usedPercent: 20 }],
+    },
+    probed: {
+      checkedAt: "2026-12-07T02:00:00.000Z",
+      windows: [{ id: "gemini-5h", usedPercent: 12 }],
+    },
+  });
+  assert.equal(mergedLimits.windows[0].id, "gemini-session");
+  assert.equal(mergedLimits.geminiQuotaWindows?.[0]?.id, "gemini-weekly");
+});
+
+test("client __t3StabilizeQuotaProviders prevents transient disappearance while evicting on logout, disable, or probeFailed", () => {
+  const fixture = `
+    var X=(0,R.memo)(function(e){let t=(0,Q.c)(2),{activeThreadEnvironmentId:a}=e;return ${JSON.stringify("x".repeat(160))}});
+    var C=(0,R.memo)(function(p){let t=(0,Q.c)(4),{composerDraftTarget:d,routeThreadRef:r,activeThread:at,activeThreadRuns:rn,phase:ph,z:z1}=p;return (0,J.jsx)("div",{children:(0,J.jsxs)("form",{"data-chat-composer-form":"true",...x,children:[h,(0,J.jsx)("div",{className:"relative",children:(0,J.jsx)(M.Main,{children:(0,J.jsx)("div",{children:null})})})]})});});
+    function View(e){let td=e.td,rn={activeThreadRuns:td?.runs??[]};const top=(0,J.jsx)(X,{activeThreadEnvironmentId:e.environmentId,activeThreadId:e.id,x:1});const comp=(0,J.jsx)(C,{canOperateThread:!0,routeThreadRef:e.ref,activeThread:e.at});const u={usage:{providerInstanceId:pid,providers:provs,sources:srcs,contextWindow:cw}};const side=[{usage:n.usage?(0,J.jsx)(OG,{...e.usage,environmentId:e.environmentId}):null,context:n.context&&e.usage.contextWindow?(0,J.jsx)(jG,{usage:e.usage.contextWindow}):null}];return [top,comp,u,side]}
+  `;
+  const patched = patchChatTopbarBundle(fixture);
+  const start = patched.indexOf("const __T3_LAST_QUOTA_CACHE=");
+  const end = patched.indexOf("function __T3RollNum(", start);
+  assert.ok(start !== -1 && end > start, "missing __t3StabilizeQuotaProviders helper");
+  const stabilize = vm.runInNewContext(patched.slice(start, end) + "\n__t3StabilizeQuotaProviders");
+
+  const validLimits = {
+    checkedAt: "2026-12-07T02:00:00.000Z",
+    windows: [{ id: "gemini-session", usedPercent: 15 }],
+    geminiQuotaWindows: [{ id: "gemini-weekly", usedPercent: 20 }, { id: "gemini-5h", usedPercent: 5 }],
+  };
+  const baseProv = { instanceId: "agy-1", driver: "antigravity", enabled: true, auth: { status: "authenticated" } };
+
+  // 1. Seed cache with valid snapshot
+  const r1 = stabilize([{ ...baseProv, usageLimits: validLimits }], 1_000_000);
+  assert.equal(r1[0].usageLimits.geminiQuotaWindows.length, 2);
+
+  // 2. Transient empty snapshot (e.g. server re-enrichment) keeps last-known-good quota
+  const r2 = stabilize([{ ...baseProv, usageLimits: undefined }], 1_005_000);
+  assert.equal(r2[0].usageLimits.geminiQuotaWindows.length, 2);
+
+  // 3. Past 10-minute grace expires cleanly
+  const rExpired = stabilize([{ ...baseProv, usageLimits: undefined }], 1_700_000);
+  assert.equal(rExpired[0].usageLimits, undefined);
+
+  // 4. Re-seed, then verify immediate eviction on sign-out, disable, and probeFailed
+  stabilize([{ ...baseProv, usageLimits: validLimits }], 2_000_000);
+  const rSignedOut = stabilize([{ ...baseProv, auth: { status: "unauthenticated" }, usageLimits: undefined }], 2_001_000);
+  assert.equal(rSignedOut[0].usageLimits, undefined);
+
+  stabilize([{ ...baseProv, usageLimits: validLimits }], 2_002_000);
+  const rDisabled = stabilize([{ ...baseProv, enabled: false, usageLimits: undefined }], 2_003_000);
+  assert.equal(rDisabled[0].usageLimits, undefined);
+
+  stabilize([{ ...baseProv, usageLimits: validLimits }], 2_004_000);
+  const rFail = stabilize([{ ...baseProv, usageLimits: { windows: [], unavailable: { reason: "probeFailed", message: "boom" } } }], 2_005_000);
+  assert.equal(rFail[0].usageLimits.unavailable.reason, "probeFailed");
 });
