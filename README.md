@@ -64,7 +64,7 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 - **适配 `0.1.13` 新架构**：完整兼容 React Compiler 记忆化更新（`publishComposerLive` 实时同步）、单组件 Tooltip、原生语言目录同步，且默认展开右侧栏「上下文」与「配额限制」区块（仍保留原生菜单手动开关）。
 
 ### 2. 多厂商配额同屏展示（不再随模型切换隐藏）
-- **右侧栏 20 格 LED 燃料矩阵**：同时显示所有已连接提供方的配额卡片（如 **Antigravity / Gemini + Claude 模型池** 与 **Codex**），当前会话使用的提供方自动置顶，其余提供方紧随其后；顶部紧邻「上下文缓存拆解 + 一键压缩」。
+- **右侧栏 20 格 LED 燃料矩阵**：同时显示所有已连接提供方的配额卡片（如 **Antigravity / Gemini + Claude 模型池** 与 **Codex**），当前会话使用的提供方自动置顶，其余提供方紧随其后；顶部紧邻「上下文缓存拆解 + 会话平均速度（`tok/s`）遥测卡片」。
 - **底部极简遥测状态条**：左侧显示上下文分段进度条与用量占比，右侧横向并排显示所有提供方的腕表圆弧剩余额度；**纯静态展示**，移除多余顶栏胶囊与误触弹窗，视野更干净。
 - **消息尾部 TTFT / 吞吐徽章**：每条助手回复右下角常驻显示 `TTFT` 与生成速率（`t/s`），鼠标悬浮展示输入/输出 Token、缓存命中率与耗时拆解。
 
@@ -111,7 +111,7 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 | :--- | :--- | :--- |
 | **多厂商配额同屏** | 仅显示当前会话对应的单个提供方 | **右侧栏 + 底部状态条同时展示所有已连接提供方**（如 Gemini + Codex），当前会话提供方置顶 |
 | **Antigravity / Gemini 配额** | `0.1.13` 移除了原生配额轮询 | **恢复 60 秒实时轮询 + 快照透传**，支持多账号独立文件隔离与退出竞态保护 |
-| **对话界面简洁度** | 无多厂商底栏或需频繁切页查看 | **极简静态底栏**（上下文 + 全厂商圆弧），无多余顶栏胶囊与误触浮层；完整卡片与一键压缩常驻右侧栏 |
+| **对话界面简洁度** | 无多厂商底栏或需频繁切页查看 | **极简静态底栏**（上下文 + 全厂商圆弧），无多余顶栏胶囊与误触浮层；完整配额与平均 `tok/s` 遥测卡片常驻右侧栏 |
 | **`Limits` 面板布局** | 单列大卡片堆叠，3 个以上厂商需滚动 | **双列紧凑网格（`2-Column Grid`）** + 燃尽速率预测，纵向高度压缩约 **65%** |
 | **计价货币与双语** | 仅 `$ USD` 美元 | **顶部 `[¥ CNY \| $ USD]` 一键切换**（支持点击弹窗自定义汇率）+ **`[中 \| EN]` 免重启双语同步** |
 | **模型选择与界面材质** | 文本列表单选，无配额提示 | **四面同源液态玻璃 UI**（模型选择器 + 左右侧栏 + 底部聊天框）+ 圆点对齐液态滑块 + 权限单行快切 + **内嵌颜色分级剩余额度徽章** |
@@ -136,10 +136,13 @@ t3code-glass/
 ├── uninstall.sh                     # macOS 一键无损还原脚本（基于 ~/.t3/quota-ui-backups 快照回滚）
 ├── checksums.sha256                 # 远程脚本与静态资源 SHA-256 完整性校验清单
 ├── scripts/
-│   ├── patch-asar.mjs               # 纯 Node 标准库实现的 ASAR 补丁器（适配 T3 Code 0.1.13+）
+│   ├── patch-asar.mjs               # 纯 Node 标准库实现的 ASAR 补丁器（适配 T3 Code 0.1.13 / 0.1.14+）
 │   ├── apply-source-patches.mjs     # 面向源码编译用户的 TypeScript 源码补丁脚本（--build-full）
 │   └── stardust/
 │       └── v9-stardust.css          # 液态玻璃 UI / 遥测面板 / 模型选择器 / 左右侧栏与输入框样式表
+├── tests/
+│   ├── gemini-sidebar.test.mjs      # 配额抓取、侧栏分组、平均 tok/s 遥测与防闪烁稳定性单元测试
+│   └── invariants.test.mjs          # 语法、SHA-256、Chromium Backdrop Root、零空载动效与文档同步检查
 ├── assets/                          # 矢量界面预览图与图标资源
 └── LICENSE                          # MIT 开源协议与上游版权声明
 ```
@@ -151,9 +154,9 @@ t3code-glass/
 ### Highlights (`v1.4.9` for T3 Code `0.1.13+`)
 
 - **Full T3 Code `0.1.13+` Support & Restored Antigravity / Gemini Quota Polling**: Restores live 60s Antigravity/Gemini quota polling and `runtimeLayer` snapshot passthrough (with sign-out race guards and per-instance file isolation), compatible with both Apple Silicon and Intel Macs.
-- **Simultaneous Multi-Provider Quota Display**: Displays all connected providers (e.g., Gemini/Antigravity + Codex) at the same time in both the **right sidebar** (20-cell LED fuel matrix per provider + context breakdown with 1-click Compact) and the **bottom composer telemetry strip** (clean, non-intrusive static gauges — no topbar pill clutter or accidental click popovers).
+- **Simultaneous Multi-Provider Quota Display**: Displays all connected providers (e.g., Gemini/Antigravity + Codex) at the same time in both the **right sidebar** (20-cell LED fuel matrix per provider + context breakdown & always-visible session avg `tok/s` telemetry card) and the **bottom composer telemetry strip** (clean, non-intrusive static gauges — no topbar pill clutter or accidental click popovers).
 - **Compact 2-Column `Usage -> Limits` Dashboard**: ~65% shorter vertical layout with side-by-side multi-account split bars, real-time burn-rate forecasts, custom Claude API endpoint visibility, instant `¥ CNY / $ USD` toggle with inline FX rate popover, and live `中 / EN` switching synced with native locale settings.
-- **Extra Productivity Enhancements & Privacy**: V18 Starship Fluid Effort Slider (with 2s idle auto-sleep and inline permission switcher), Model Picker quota badges, assistant turn TTFT / tok/s hover telemetry badges, Preview Pin Annotations (`📌`), macOS Disk Cache Preview & Cleanup Center (`🧹`), and strictly opt-in analytics (`T3CODE_TELEMETRY_ENABLED=false` by default).
+- **4-Surface Liquid Glass UI & Privacy**: Shared optical SVG refraction across the Model Picker, Left & Right Sidebars, and Sculpted Lens Composer (with `prefers-reduced-motion` / `prefers-reduced-transparency` fallbacks), Model Picker quota badges, assistant turn TTFT / `tok/s` hover telemetry badges, Preview Pin Annotations (`📌`), macOS Disk Cache Preview & Cleanup Center (`🧹`), and strictly opt-in analytics (`T3CODE_TELEMETRY_ENABLED=false` by default).
 
 ### Quick Start (macOS)
 
