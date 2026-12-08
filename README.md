@@ -136,7 +136,7 @@ t3code-glass/
 ├── uninstall.sh                     # macOS 一键无损还原脚本（基于 ~/.t3/quota-ui-backups 快照回滚）
 ├── checksums.sha256                 # 远程脚本与静态资源 SHA-256 完整性校验清单
 ├── scripts/
-│   ├── patch-asar.mjs               # 纯 Node 标准库实现的 ASAR 补丁器（适配 T3 Code 0.1.13 / 0.1.14+）
+│   ├── patch-asar.mjs               # 纯 Node 标准库实现的 ASAR 补丁器（适配 T3 Code 0.1.13–0.1.15+）
 │   ├── apply-source-patches.mjs     # 面向源码编译用户的 TypeScript 源码补丁脚本（--build-full）
 │   └── stardust/
 │       └── v9-stardust.css          # 液态玻璃 UI / 遥测面板 / 模型选择器 / 左右侧栏与输入框样式表

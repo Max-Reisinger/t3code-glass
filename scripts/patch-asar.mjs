@@ -3593,7 +3593,7 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
         // Publish live telemetry/context/provider state unconditionally BEFORE React Compiler's composer memo guard
         // so __T3ComposerTelemetryStrip never gets stuck on cached props when only usage/context updates.
         const rzMemoBlockRe = new RegExp(
-          `([,;]\\s*([A-Za-z0-9_$]+);)(?:t\\[\\d+\\]!==[\\s\\S]{0,4800}?\\?\\(\\2=[A-Za-z0-9_$]+\\?\\(0,${jsxNs.replace(/\$/g, "\\$")}\\.jsx\\)\\(${rzCompName.replace(/\$/g, "\\$")},\\{canOperateThread:[\\s\\S]{0,650}?routeThreadRef:([A-Za-z0-9_$]+),[\\s\\S]{0,220}?activeThread:([A-Za-z0-9_$]+),)`,
+          `([,;]\\s*([A-Za-z0-9_$]+);)(?:[A-Za-z0-9_$]+\\[\\d+\\]!==[\\s\\S]{0,6000}?\\?\\(\\2=[A-Za-z0-9_$]+\\?\\(0,${jsxNs.replace(/\$/g, "\\$")}\\.jsx\\)\\(${rzCompName.replace(/\$/g, "\\$")},\\{canOperateThread:[\\s\\S]{0,700}?routeThreadRef:([A-Za-z0-9_$]+),[\\s\\S]{0,220}?activeThread:([A-Za-z0-9_$]+),)`,
         );
         const rzMemoMatch = out.match(rzMemoBlockRe);
         if (rzMemoMatch) {
@@ -3647,19 +3647,21 @@ function patchTimelineTelemetryBundle(src) {
   let out = src;
 
   const footerMatchV13 = out.match(
-    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{className:([A-Za-z0-9_$]+),projectedItem:([A-Za-z0-9_$]+),message:([A-Za-z0-9_$]+),showCopyButton:[A-Za-z0-9_$]+,copyStreaming:[A-Za-z0-9_$]+,alwaysVisible:[A-Za-z0-9_$]+\}=\2,[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==void 0&&[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.use\)\([A-Za-z0-9_$]+\),[\s\S]{0,220}?([A-Za-z0-9_$]+)\([`"']flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200[`"'],([A-Za-z0-9_$]+),\4\)[\s\S]{0,1200}?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{render:\(0,\11\.jsx\)\([`"']p[`"'],\{className:[`"']text-muted-foreground text-xs tabular-nums[`"']\}\),label:[\s\S]{1,120}?,children:[^}]+\}\)[\s\S]{0,420}?\(0,\11\.jsxs\)\([`"']div[`"'],\{className:([A-Za-z0-9_$]+),children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/,
+    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{className:([A-Za-z0-9_$]+),projectedItem:([A-Za-z0-9_$]+),message:([A-Za-z0-9_$]+),showCopyButton:[A-Za-z0-9_$]+,copyStreaming:[A-Za-z0-9_$]+,alwaysVisible:[A-Za-z0-9_$]+\}=\2,[A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==void 0&&[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.use\)\([A-Za-z0-9_$]+\),[\s\S]{0,220}?([A-Za-z0-9_$]+)\([`"']flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200[`"'],([A-Za-z0-9_$]+),\4\)[\s\S]{0,1600}?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{render:\(0,\11\.jsx\)\([`"']p[`"'],\{className:[`"']text-muted-foreground text-xs tabular-nums[`"']\}\),label:[\s\S]{1,120}?,children:[^}]+\}\)[\s\S]{0,420}?\(0,\11\.jsxs\)\([`"']div[`"'],\{className:([A-Za-z0-9_$]+),children:\[([A-Za-z0-9_$,]+)\]\}\)/,
   );
   if (!footerMatchV13) return src;
 
   const [
     fullMatch, , , , propClsVar, projVar, msgVar, ctxVar, reactNs, cnFn, opacityVar, jsxNs,
-    tipWrap, clsVar, c1, c2, c3, c4, c5,
+    tipWrap, clsVar, childrenList,
   ] = footerMatchV13;
 
-  // Keep action buttons (copy/fork/reply/timestamp) hover-only while keeping TTFT · t/s ALWAYS visible & right-aligned
+  // Keep action buttons (copy/fork/reply/read-aloud/timestamp) hover-only while keeping TTFT · t/s ALWAYS visible & right-aligned
   const injected = fullMatch.replace(
-    `(0,${jsxNs}.jsxs)(\`div\`,{className:${clsVar},children:[${c1},${c2},${c3},${c4},${c5}]})`,
-    () => `(0,${jsxNs}.jsxs)("div",{className:${cnFn}("flex items-center gap-2 text-xs tabular-nums",${propClsVar}),children:[(0,${jsxNs}.jsxs)("div",{className:${cnFn}("flex items-center gap-2 transition-opacity duration-200",${opacityVar}),children:[${c1},${c2},${c3},${c4},${c5}]}),(0,${jsxNs}.jsx)(__T3TurnTelemetryBadge,{projectedItem:${projVar},message:${msgVar},threadRef:${ctxVar}?.threadRef})]})`,
+    new RegExp(
+      `\\(0,${jsxNs.replace(/\$/g, "\\$")}\\.jsxs\\)\\([\`"']div[\`"'],\\{className:${clsVar.replace(/\$/g, "\\$")},children:\\[${childrenList.replace(/\$/g, "\\$")}\\]\\}\\)`,
+    ),
+    () => `(0,${jsxNs}.jsxs)("div",{className:${cnFn}("flex items-center gap-2 text-xs tabular-nums",${propClsVar}),children:[(0,${jsxNs}.jsxs)("div",{className:${cnFn}("flex items-center gap-2 transition-opacity duration-200",${opacityVar}),children:[${childrenList}]}),(0,${jsxNs}.jsx)(__T3TurnTelemetryBadge,{projectedItem:${projVar},message:${msgVar},threadRef:${ctxVar}?.threadRef})]})`,
   );
   if (injected === fullMatch) return src;
   out = out.replace(fullMatch, () => injected);
@@ -3711,17 +3713,26 @@ function patchPreviewPanelBundle(src) {
   let out = src;
   const reactMatch = out.match(/var ([A-Za-z0-9_$]+)=e\(t\(\),1\)/) || out.match(/\(0,([A-Za-z0-9_$]+)\.useRef\)\(/);
   const formMatch = out.match(
-    /onClick:e=>([A-Za-z0-9_$]+)\(e\.shiftKey\)[\s\S]{0,1600}?"data-surface-subheader":!0,children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/,
+    /onClick:e=>([A-Za-z0-9_$]+)\(e\.shiftKey\)[\s\S]{0,2800}?"data-surface-subheader":!0,children:\[([A-Za-z0-9_$,]+)\]\}\)/,
   );
   const jsxMatch = out.match(/\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']form[`"'],\{onSubmit:/);
   if (!reactMatch || !formMatch || !jsxMatch) return src;
   const reactNs = reactMatch[1];
   const captureFn = formMatch[1];
+  const children = formMatch[2].split(",").filter(Boolean);
+  if (children.length < 3) return src;
   const jsxNs = jsxMatch[1];
 
+  const insertAt = Math.max(0, children.length - 2);
+  const nextChildren = [
+    ...children.slice(0, insertAt),
+    `(0,${jsxNs}.jsx)(__T3PreviewPinBtn,{onCapture:${captureFn}})`,
+    ...children.slice(insertAt),
+  ].join(",");
+
   out = out.replace(
-    `children:[${formMatch[2]},${formMatch[3]},${formMatch[4]},${formMatch[5]},${formMatch[6]},${formMatch[7]},${formMatch[8]}]`,
-    () => `children:[${formMatch[2]},${formMatch[3]},${formMatch[4]},${formMatch[5]},${formMatch[6]},(0,${jsxNs}.jsx)(__T3PreviewPinBtn,{onCapture:${captureFn}}),${formMatch[7]},${formMatch[8]}]`,
+    `children:[${formMatch[2]}]`,
+    () => `children:[${nextChildren}]`,
   );
 
   out += `\nfunction __T3PreviewPinBtn({onCapture}){const[st,setSt]=(0,${reactNs}.useState)({active:!1,count:0});(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribePreviewPins)return;return globalThis.__t3QuotaUi.subscribePreviewPins(setSt)},[]);const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;return(0,${jsxNs}.jsxs)("div",{className:"inline-flex shrink-0 items-center gap-1","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-pin-bar-btn"+(st.active?" active":""),title:zh?"点击在预览页面扎图钉写修改意见":"Drop numbered pins on preview to annotate",onClick:ev=>globalThis.__t3QuotaUi?.togglePreviewPins?.(ev.currentTarget),children:zh?(st.active?"📌 退出批注":"📌 批注"):(st.active?"📌 Exit Pins":"📌 Pins")}),st.active?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-pin-bar-btn send",disabled:st.count===0,onClick:()=>globalThis.__t3QuotaUi?.sendPreviewPins?.(onCapture),children:zh?"发送 ("+st.count+")":"Send ("+st.count+")"}):null]})}\n`;
@@ -4372,12 +4383,19 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
 export function patchServerBundle(src) {
   let out = src;
 
-  // 1. Surface custom Claude API endpoints cleanly in Usage -> Limits
-  if (!out.includes('id: "custom_api"')) {
+  // 1. Surface custom Claude API endpoints cleanly in Usage -> Limits (v0.1.13/v0.1.14 unminified + v0.1.15 minified)
+  if (!out.includes('id: "custom_api"') && !out.includes('id:"custom_api"')) {
     out = out.replace(
       /usageLimits:\s*resetCredits\s*\?\s*\{\s*\.\.\.usageLimits,\s*resetCredits\s*\}\s*:\s*usageLimits/g,
       `usageLimits: resetCredits ? { ...usageLimits, resetCredits } : (customApiEndpoint && usageLimits.unavailable ? { checkedAt: usageCheckedAt, windows: [{ id: "custom_api", kind: "other", label: endpoint ? "API · " + endpoint.replace(/^https?:\\/\\//, "") : "Custom API", usedPercent: 0 }] } : usageLimits)`,
     );
+    if (!out.includes('id: "custom_api"')) {
+      out = out.replace(
+        /(let ([A-Za-z0-9_$]+)=\(yield\*[A-Za-z0-9_$]+\([^)]+\)\)\.ANTHROPIC_BASE_URL\?\?[A-Za-z0-9_$]+\.ANTHROPIC_BASE_URL,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\)!==void 0,([A-Za-z0-9_$]+)=\3\?URL\.parse\(\2\?\.trim\(\)\?\?[`"'][`"']\)\?\.origin:void 0;[\s\S]{0,1600}?([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.usageCheckedAt\?\?[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.usage\?[\s\S]{0,240}?,([A-Za-z0-9_$]+)=[\s\S]{0,520}?usageLimits:)(\7\?\{\.\.\.\6,resetCredits:\7\}:\6)/,
+        (_, pre, _baseVar, isCustomVar, originVar, checkedAtVar, ulVar, rcVar) =>
+          `${pre}(${rcVar}?{...${ulVar},resetCredits:${rcVar}}:(${isCustomVar}&&${ulVar}.unavailable?{checkedAt:${checkedAtVar},windows:[{id:"custom_api",kind:"other",label:${originVar}?"API · "+${originVar}.replace(/^https?:\\/\\//,""):"Custom API",usedPercent:0}]}:${ulVar}))`,
+      );
+    }
   }
 
   // 2. Per-instance Antigravity OAuth file isolation on macOS:
@@ -4471,6 +4489,21 @@ export function patchServerBundle(src) {
 			onAuthenticated: (started, runtime) => sync(__t3SnapshotAgyOAuth).pipe(andThen(suspend(() => provider.onSignedIn)), andThen(publishCatalog(started, runtime))),
 			onSignedOut: sync(__t3ClearAgyOAuth).pipe(andThen(suspend(() => provider.onSignedOut))),`,
     );
+  } else if (!out.includes("__t3SnapshotAgyOAuth") && /onAuthenticated:\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+\)=>/.test(out)) {
+    // v0.1.15+ minified makeAntigravityAuth caller (comma-separated declaration)
+    const minAuthRe = /([A-Za-z0-9_$]+)=yield\*([A-Za-z0-9_$]+)\(\{instanceId:([A-Za-z0-9_$]+),makeRuntime:([A-Za-z0-9_$]+),onAuthenticated:\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>([A-Za-z0-9_$]+)\(\(\)=>([A-Za-z0-9_$]+)\.onSignedIn\)\.pipe\(([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\(\5,\6\)\)\),onSignedOut:\7\(\(\)=>\8\.onSignedOut\),/;
+    const minAuthMatch = out.match(minAuthRe);
+    const syncFnMatch = out.match(/\b([A-Za-z0-9_$]+)\(\(\)=>\{[A-Za-z0-9_$]+\.signal/);
+    const profVarMatch = minAuthMatch
+      ? out.slice(Math.max(0, minAuthMatch.index - 5000), minAuthMatch.index + 5000).match(/profileDirectory:([A-Za-z0-9_$]+),authMethod:/)
+      : null;
+    if (minAuthMatch && syncFnMatch && profVarMatch) {
+      const [fullM, flowVar, makeAuthFn, instVar, makeRtVar, a1, a2, suspFn, provVar, andThenFn, pubCatFn] = minAuthMatch;
+      const syncFn = syncFnMatch[1];
+      const profVar = profVarMatch[1];
+      const minOAuthBindings = `__t3SnapshotAgyOAuth=()=>{try{if(process.platform!=="darwin")return;const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path"),__cp=process.getBuiltinModule("node:child_process"),__oauthPath=__p.join(${profVar},"antigravity-acp","antigravity-oauth-token"),__acpPath=__p.join(${profVar},"antigravity-acp","acp_token.json");if(!__fs.existsSync(__oauthPath)){const __kc=__cp.execFileSync("security",["find-generic-password","-s","gemini","-a","antigravity","-w"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim();const __json=__kc.startsWith("go-keyring-base64:")?Buffer.from(__kc.slice(18),"base64").toString("utf8"):__kc;if(__json.startsWith("{")&&__json.includes("refresh_token")){__fs.mkdirSync(__p.dirname(__oauthPath),{recursive:!0});__fs.writeFileSync(__oauthPath,__json,{mode:384});try{if(__fs.existsSync(__acpPath))__fs.unlinkSync(__acpPath)}catch{}}}}catch{}},__t3ClearAgyOAuth=()=>{try{const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path");for(const __f of["antigravity-oauth-token","acp_token.json"]){const __fp=__p.join(${profVar},"antigravity-acp",__f);if(__fs.existsSync(__fp))__fs.unlinkSync(__fp)}}catch{}},__t3PrepareAgySignIn=()=>{try{if(process.platform!=="darwin")return;const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path"),__cp=process.getBuiltinModule("node:child_process");for(const __f of["antigravity-oauth-token","acp_token.json"]){const __fp=__p.join(${profVar},"antigravity-acp",__f);if(__fs.existsSync(__fp))__fs.unlinkSync(__fp)}const __parent=__p.dirname(${profVar}),__siblings=__fs.readdirSync(__parent).filter(d=>!d.startsWith(".")&&__p.join(__parent,d)!==${profVar}),__sibTokens=new Set;for(const d of __siblings){try{const fp=__p.join(__parent,d,"antigravity-acp","antigravity-oauth-token");if(!__fs.existsSync(fp))continue;const parsed=JSON.parse(__fs.readFileSync(fp,"utf8")),rt=parsed?.token?.refresh_token||parsed?.refresh_token;if(typeof rt==="string"&&rt.length>0)__sibTokens.add(rt)}catch{}}if(__sibTokens.size>0){try{const __kc=__cp.execFileSync("security",["find-generic-password","-s","gemini","-a","antigravity","-w"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim(),__json=__kc.startsWith("go-keyring-base64:")?Buffer.from(__kc.slice(18),"base64").toString("utf8"):__kc,__kcParsed=JSON.parse(__json),__kcRt=__kcParsed?.token?.refresh_token||__kcParsed?.refresh_token;if(typeof __kcRt==="string"&&__sibTokens.has(__kcRt))__cp.execFileSync("security",["delete-generic-password","-s","gemini","-a","antigravity"],{stdio:"ignore"})}catch{}}}catch{}},${flowVar}=yield*${makeAuthFn}({instanceId:${instVar},makeRuntime:__ro=>{__t3PrepareAgySignIn();return ${makeRtVar}(__ro)},onAuthenticated:(${a1},${a2})=>${syncFn}(__t3SnapshotAgyOAuth).pipe(${andThenFn}(${suspFn}(()=>${provVar}.onSignedIn)),${andThenFn}(${pubCatFn}(${a1},${a2}))),onSignedOut:${syncFn}(__t3ClearAgyOAuth).pipe(${andThenFn}(${suspFn}(()=>${provVar}.onSignedOut))),`;
+      out = out.replace(fullM, () => minOAuthBindings);
+    }
   }
 
   // 3. v1.4.8 Hardened Local macOS Disk Cache Preview (GET) & Safe Cleanup (POST-only) API (S1)
@@ -4654,6 +4687,25 @@ const layerAssetRoute =`;
       "layerAssetRoute, layerAttachmentUploadRoute",
       () => "layerAssetRoute, layerT3CacheCleanRoute, layerAttachmentUploadRoute",
     );
+  } else if (!out.includes("__t3CacheApiHandle")) {
+    // v0.1.15+ minified HTTP asset route (comma-separated declaration)
+    const minAssetRe =
+      /([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(`GET`,`\$\{([A-Za-z0-9_$]+)\}\/\*`,([A-Za-z0-9_$]+)\(function\*\(\)\{let ([A-Za-z0-9_$]+)=yield\*([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\5\);if\(([A-Za-z0-9_$]+)\(\7\)\)return ([A-Za-z0-9_$]+)\(`Bad Request`,\{status:400\}\);let ([A-Za-z0-9_$]+)=\7\.value\.pathname\.slice\(`\$\{\3\}\/`\.length\),/;
+    const minAssetMatch = out.match(minAssetRe);
+    if (minAssetMatch) {
+      const [
+        fullM, assetRouteVar, addRouteFn, prefixVar, genFn, reqVar, httpReqTag,
+        urlVar, reqUrlFn, isNoneFn, textReplyFn, suffixVar,
+      ] = minAssetMatch;
+      const minCacheHelper = `__t3CacheApiHandle=(request,url,isCleanPost)=>{const hdrs=request?.headers||{};const hdr=k=>{const v=hdrs[k]??hdrs[k.toLowerCase()];return Array.isArray(v)?String(v[0]||""):String(v||"")};const origin=hdr("origin");const sfs=hdr("sec-fetch-site").toLowerCase();const allowedOrigin=!origin||/^(?:https?:\\/\\/(?:127\\.0\\.0\\.1|localhost|\\[::1\\])(?::\\d+)?|(?:file|app|t3code|capacitor):\\/\\/.*)$/i.test(origin);if(hdr("x-t3-quota-ui")!=="1"||!allowedOrigin||sfs==="cross-site"){return ${textReplyFn}(JSON.stringify({error:"Forbidden"}),{status:403,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}})}const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path"),__os=process.getBuiltinModule("node:os"),__home=__os.homedir();const __isSafeDir=dir=>{try{const st=__fs.lstatSync(dir);return st.isDirectory()&&!st.isSymbolicLink()}catch{return !1}};const __collectDirs=()=>{const agyRoot=__p.join(__home,".t3","userdata","providers","antigravity"),agyLogs=[],agyCaches=[];try{if(__isSafeDir(agyRoot)){for(const d of __fs.readdirSync(agyRoot)){if(d.startsWith("."))continue;const lp=__p.join(agyRoot,d,"antigravity-acp","log"),cp=__p.join(agyRoot,d,"antigravity-acp","cache");if(__isSafeDir(lp))agyLogs.push(lp);if(__isSafeDir(cp))agyCaches.push(cp)}}}catch{}const libCaches=[];try{const lc=__p.join(__home,"Library","Caches");if(__isSafeDir(lc)){for(const d of __fs.readdirSync(lc)){const fp=__p.join(lc,d);if(/^(t3|com\\.t3tools|t3code)/i.test(d)&&__isSafeDir(fp))libCaches.push(fp)}}}catch{}const gpuCaches=[];try{const asDir=__p.join(__home,"Library","Application Support");if(__isSafeDir(asDir)){for(const d of __fs.readdirSync(asDir)){if(/^t3/i.test(d)){for(const sub of["GPUCache","Code Cache","Cache","DawnGraphiteCache","DawnWebGPUCache"]){const sp=__p.join(asDir,d,sub);if(__isSafeDir(sp))gpuCaches.push(sp)}}}}}catch{}const staleBackups=[];try{const bRoot=__p.join(__home,".t3","quota-ui-backups");if(__isSafeDir(bRoot)){for(const d of __fs.readdirSync(bRoot)){if(d.startsWith("."))continue;const bp=__p.join(bRoot,d);if(!__isSafeDir(bp))continue;let targetApp="",recordedVer="";try{targetApp=__fs.readFileSync(__p.join(bp,"target-app.txt"),"utf8").trim()}catch{}try{recordedVer=__fs.readFileSync(__p.join(bp,"version.txt"),"utf8").trim()}catch{}let isStale=!1;if(targetApp&&!__fs.existsSync(targetApp))isStale=!0;else if(targetApp&&recordedVer){try{const plist=__fs.readFileSync(__p.join(targetApp,"Contents","Info.plist"),"utf8"),vm=plist.match(/<key>CFBundleShortVersionString<\\/key>\\s*<string>([^<]+)<\\/string>/),installedVer=vm?vm[1].trim():"";if(installedVer&&installedVer!==recordedVer)isStale=!0}catch{}}if(isStale)staleBackups.push(bp)}}}catch{}const __ACTIVE_T3_LOGS=new Set(["desktop.trace.ndjson","server.trace.ndjson","renderer-history.ndjson"]);return[{id:"t3-logs",labelZh:"T3 历史运行日志",labelEn:"T3 Historical Logs",descZh:"仅清理历史轮转日志与旧会话日志（保留当前活跃日志）",descEn:"Rotated & historical logs only (keeps active log files)",displayPath:"~/.t3/userdata/logs",dirs:[__p.join(__home,".t3","userdata","logs")].filter(__isSafeDir),skipFile:(full,name,root)=>__p.dirname(full)===root&&__ACTIVE_T3_LOGS.has(name),defaultSelected:!0},{id:"agy-logs",labelZh:"Antigravity 进程日志",labelEn:"Antigravity ACP Logs",descZh:"多实例 ACP 历史调试日志",descEn:"Historical ACP server debug logs",displayPath:"~/.t3/userdata/providers/antigravity/*/antigravity-acp/log",dirs:agyLogs,defaultSelected:!0},{id:"agy-cache",labelZh:"Antigravity 临时缓存",labelEn:"Antigravity Temp Cache",descZh:"可安全重建的临时运行缓存（不动登录凭证）",descEn:"Rebuildable runtime cache (keeps auth tokens)",displayPath:"~/.t3/userdata/providers/antigravity/*/antigravity-acp/cache",dirs:agyCaches,defaultSelected:!0},{id:"app-caches",labelZh:"macOS 应用系统缓存",labelEn:"macOS App Caches",descZh:"系统级缓存与更新残留包",descEn:"System-level caches & updater artifacts",displayPath:"~/Library/Caches/t3*",dirs:libCaches,defaultSelected:!0},{id:"electron-gpu",labelZh:"Electron GPU / 编译缓存",labelEn:"Electron GPU & Code Cache",descZh:"Chromium 渲染与 JS 字节码缓存",descEn:"Chromium GPU & JS bytecode cache",displayPath:"~/Library/Application Support/t3*/{GPUCache,Code Cache,Cache}",dirs:gpuCaches,defaultSelected:!0},{id:"old-backups",labelZh:"过期补丁备份",labelEn:"Stale Patch Backups",descZh:"已升级或已卸载应用的旧版 app.asar 备份（自动保留当前版本备份）",descEn:"Outdated app.asar backups from older/removed apps (keeps active backup)",displayPath:"~/.t3/quota-ui-backups",dirs:staleBackups,removeRoot:!0,defaultSelected:!1}]};const __statDir=(dir,skipFile,rootDir=dir)=>{let bytes=0,files=0;if(!__isSafeDir(dir))return{bytes,files};const stack=[dir];while(stack.length){const cur=stack.pop();let ents;try{ents=__fs.readdirSync(cur,{withFileTypes:!0})}catch{continue}for(const e of ents){if(e.isSymbolicLink())continue;const full=__p.join(cur,e.name);if(e.isDirectory()){if(__isSafeDir(full))stack.push(full)}else if(e.isFile()){if(typeof skipFile==="function"&&skipFile(full,e.name,rootDir))continue;try{const st=__fs.lstatSync(full);if(!st.isSymbolicLink()&&st.isFile()){bytes+=st.size;files+=1}}catch{}}}}return{bytes,files}};const __cleanDir=(dir,skipFile,rootDir=dir)=>{let freed=0,removed=0;if(!__isSafeDir(dir))return{freed,removed};let ents;try{ents=__fs.readdirSync(dir,{withFileTypes:!0})}catch{return{freed,removed}}for(const e of ents){if(e.isSymbolicLink())continue;const full=__p.join(dir,e.name);if(e.isDirectory()){if(!__isSafeDir(full))continue;const sub=__cleanDir(full,skipFile,rootDir);freed+=sub.freed;removed+=sub.removed;try{__fs.rmdirSync(full)}catch{}}else if(e.isFile()){if(typeof skipFile==="function"&&skipFile(full,e.name,rootDir))continue;try{const st=__fs.lstatSync(full);if(!st.isSymbolicLink()&&st.isFile()){__fs.unlinkSync(full);freed+=st.size;removed+=1}}catch{}}}return{freed,removed}};const defs=__collectDirs();let freedBytes=0,removedFiles=0;if(isCleanPost&&url.value.searchParams.get("confirm")==="1"){const allow=new Set((url.value.searchParams.get("ids")||"").split(",").filter(Boolean));for(const def of defs){if(!allow.has(def.id))continue;for(const d of def.dirs){if(__isSafeDir(d)){const r=__cleanDir(d,def.skipFile,d);freedBytes+=r.freed;removedFiles+=r.removed;if(def.removeRoot){try{__fs.rmdirSync(d)}catch{}}}}}}const items=defs.map(def=>{let bytes=0,files=0;for(const d of def.dirs){if(__isSafeDir(d)){const s=__statDir(d,def.skipFile,d);bytes+=s.bytes;files+=s.files}}return{id:def.id,labelZh:def.labelZh,labelEn:def.labelEn,descZh:def.descZh,descEn:def.descEn,displayPath:def.displayPath,defaultSelected:def.defaultSelected!==!1,bytes,files}});return ${textReplyFn}(JSON.stringify({freedBytes,removedFiles,items}),{status:200,headers:{"content-type":"application/json; charset=utf-8","cache-control":"no-store"}})},__t3LayerCacheCleanRoute=${addRouteFn}("POST",\`\${${prefixVar}}/__t3_cache_clean\`,${genFn}(function*(){const __req=yield*${httpReqTag},__url=${reqUrlFn}(__req);if(${isNoneFn}(__url))return ${textReplyFn}("Bad Request",{status:400});return __t3CacheApiHandle(__req,__url,!0)})),`;
+      const patchedAssetHead =
+        minCacheHelper +
+        fullM.slice(0, -1) +
+        `;if(${suffixVar}==="__t3_cache_clean")return ${textReplyFn}(JSON.stringify({error:"Method Not Allowed"}),{status:405,headers:{"content-type":"application/json; charset=utf-8",allow:"POST"}});if(${suffixVar}==="__t3_cache_scan")return __t3CacheApiHandle(${reqVar},${urlVar},!1);let `;
+      out = out.replace(fullM, () => patchedAssetHead);
+      const mountRe = new RegExp(`(,${assetRouteVar.replace(/\$/g, "\\$")},)([A-Za-z0-9_$]+,)`);
+      out = out.replace(mountRe, "$1__t3LayerCacheCleanRoute,$2");
+    }
   }
 
   // 5. v0.1.13+ Native Antigravity / Gemini Live Quota Poller (dynamically extracts get/update/enrichSnapshot for 0.1.13 & 0.1.14+)
@@ -4767,6 +4819,70 @@ const layerAssetRoute =`;
       /const clearAccountMetadata = fn\("AntigravityProvider\.clearAccountMetadata"\)\(function\* \(\) \{([\s\S]{0,600}?)supportsTextGeneration: false/,
       (m) => m.replace("supportsTextGeneration: false", "supportsTextGeneration: false,\n\t\t\t\tusageLimits: void 0").replace("if (!settings.enabled) return;", "if (!settings.enabled) return;\n\t\t__t3AgyLastLogSig = \"\";\n\t\t__t3AgyFailStreak = 0;\n\t\t__t3AgyGeminiFailStreak = 0;\n\t\t__t3AgyQuotaCaches.tok = null;\n\t\t__t3AgyQuotaCaches.proj = null;\n\t\t__t3AgyQuotaCaches.meta = null;"),
     );
+  } else if (!out.includes("__t3FetchAgyQuotaV13")) {
+    // v0.1.15+ minified makeAntigravityProvider (Rolldown output)
+    const minFpHeadRe = /([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(`makeAntigravityProvider`\)\(function\*\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{/;
+    const minFpMatch = out.match(minFpHeadRe);
+    if (minFpMatch) {
+      const [ , fpFnName, settingsVar, optsVar ] = minFpMatch;
+      const fpIdx = minFpMatch.index;
+      const fpBody = out.slice(fpIdx, fpIdx + 12000);
+      const metaMatch = fpBody.match(/([A-Za-z0-9_$]+)=yield\*[A-Za-z0-9_$]+\(\{draft:[A-Za-z0-9_$]+,authRevision:0\}\)/);
+      const genMatch = fpBody.match(/=([A-Za-z0-9_$]+)\(function\*\(\)\{/);
+      const managedMatch = fpBody.match(/([A-Za-z0-9_$]+)=yield\*([A-Za-z0-9_$]+)\(\{resolveMaintenance:/);
+      const enrichMatch = fpBody.match(
+        /enrichSnapshot:\(\{publishSnapshot:([A-Za-z0-9_$]+)\}\)=>([^\n;}]+\.pipe\([A-Za-z0-9_$]+\([A-Za-z0-9_$]+=>[A-Za-z0-9_$]+\.stampIdentity\([A-Za-z0-9_$]+\.draft\)\.pipe\([A-Za-z0-9_$]+\(\1\)\)\)\))/,
+      );
+      const tryPromiseMatch = out.match(/([A-Za-z0-9_$]+)\(\{try:(?:\(\)|[A-Za-z0-9_$]+)=>new Promise\(\(/);
+      const allMatch = out.match(/=yield\*([A-Za-z0-9_$]+)\(\[[^\]]+\],\{concurrency:`unbounded`\}\)/);
+      const metaVar = metaMatch?.[1];
+      const getMatch = metaVar ? fpBody.match(new RegExp(`yield\\*([A-Za-z0-9_$]+)\\(${metaVar.replace(/\$/g, "\\$")}\\)`)) : null;
+      const updMatch = metaVar ? fpBody.match(new RegExp(`([A-Za-z0-9_$]+)\\(${metaVar.replace(/\$/g, "\\$")},[A-Za-z0-9_$]+=>\\(\\{\\.\\.\\.[A-Za-z0-9_$]+,draft:\\{`)) : null;
+      if (metaVar && genMatch && managedMatch && enrichMatch && tryPromiseMatch && allMatch && getMatch && updMatch) {
+        const genFn = genMatch[1];
+        const getFn = getMatch[1];
+        const updFn = updMatch[1];
+        const tryPromiseFn = tryPromiseMatch[1];
+        const allFn = allMatch[1];
+        const [ , pubArg, origEnrichExpr ] = enrichMatch;
+
+        // 1. Pass profileDirectory into makeAntigravityProvider caller
+        const callRe = new RegExp(
+          `(profileDirectory:([A-Za-z0-9_$]+),authMethod:[\\s\\S]{0,400}?yield\\*${fpFnName.replace(/\$/g, "\\$")}\\([A-Za-z0-9_$]+,\\{)(environment:)`,
+        );
+        out = out.replace(callRe, (_, pre, profVar, envKey) => `${pre}profileDirectory:${profVar},${envKey}`);
+
+        // 2. Short-circuit native AntigravityProvider.refreshUsage to avoid colliding with our 5h+weekly poller
+        out = out.replace(
+          /([A-Za-z0-9_$]+\(`AntigravityProvider\.refreshUsage`\)\(function\*\([^)]*\)\{)/,
+          "$1return;",
+        );
+
+        // 3. Inject quota poller bindings right before managed = yield* makeManagedServerProvider({ ... })
+        const __agyFetcherSrc = fetchAntigravityQuotaWithDiagnostics.toString().replace(/^export\s+/, "");
+        const agyMinBlock = `__t3AgyQuotaCaches={tok:null,proj:null,meta:null},__t3AgyState={lastLogSig:"",failStreak:0,geminiFailStreak:0},__t3QuotaSig=ul=>ul?JSON.stringify({w:ul.windows||[],u:ul.unavailable||null,gemini:ul.geminiQuotaWindows}):"",__t3FetchAgyQuotaCore=${__agyFetcherSrc},__t3FetchAgyQuotaV13=()=>__t3FetchAgyQuotaCore({profileDirectory:${optsVar}.profileDirectory,authType:${optsVar}.auth?.type,caches:__t3AgyQuotaCaches}),__t3ApplyAgyQuotaOnce=${genFn}(function*(){const beforeState=yield*${getFn}(${metaVar});if(!${settingsVar}.enabled||beforeState.draft.auth.status==="unauthenticated")return;const beforeRev=beforeState.authRevision,authStatus=beforeState.draft.auth.status;let limits=yield*${tryPromiseFn}({try:async()=>{try{return await __t3FetchAgyQuotaV13()}catch{return null}},catch:()=>null});if(!limits||!${settingsVar}.enabled)return;const isProbeFail=limits.unavailable?.reason==="probeFailed";const isNoTokBeforeAuth=isProbeFail&&authStatus==="unknown"&&typeof limits.unavailable?.message==="string"&&limits.unavailable.message.startsWith("[agy-quota:no-refresh-token]");if(isNoTokBeforeAuth)return;const prevLim=beforeState.draft.usageLimits;const hadValidWins=Boolean(prevLim&&((!prevLim.unavailable&&Array.isArray(prevLim.windows)&&prevLim.windows.length>0)||prevLim.geminiQuotaWindows?.length>0));if(isProbeFail){__t3AgyState.failStreak+=1;const logSig="fail:"+(limits.unavailable?.message||"");if(logSig!==__t3AgyState.lastLogSig){__t3AgyState.lastLogSig=logSig;try{console.warn("[t3code-quota-ui][antigravity-quota]",limits.unavailable?.message||"probeFailed")}catch{}}if(hadValidWins&&__t3AgyState.failStreak<3){if(!limits.geminiQuotaWindows?.length)return;limits={...prevLim,geminiQuotaWindows:limits.geminiQuotaWindows}}}else{if(__t3AgyState.failStreak>0&&__t3AgyState.lastLogSig.startsWith("fail:")){__t3AgyState.lastLogSig="ok:"+(limits.windows?.length||0);try{console.info("[t3code-quota-ui][antigravity-quota] recovered ("+(limits.windows?.length||0)+" window(s))")}catch{}}__t3AgyState.failStreak=0;if(limits.geminiQuotaWindows?.length){__t3AgyState.geminiFailStreak=0}else if(prevLim?.geminiQuotaWindows?.length&&__t3AgyState.geminiFailStreak<3){__t3AgyState.geminiFailStreak+=1;limits={...limits,geminiQuotaWindows:prevLim.geminiQuotaWindows}}else{__t3AgyState.geminiFailStreak=0}}const sig=__t3QuotaSig(limits);if(sig===__t3QuotaSig(prevLim))return;yield*${updFn}(${metaVar},state=>{if(state.authRevision!==beforeRev||state.draft.auth.status==="unauthenticated")return state;if(sig===__t3QuotaSig(state.draft.usageLimits))return state;return{...state,draft:{...state.draft,usageLimits:limits}}})}),__t3AgyQuotaLoop=${genFn}(function*(){if(!${settingsVar}.enabled)return;for(;;){yield*__t3ApplyAgyQuotaOnce;yield*${tryPromiseFn}({try:sig=>new Promise(res=>{if(sig?.aborted){res();return}const tm=setTimeout(res,60000);sig?.addEventListener("abort",()=>{clearTimeout(tm);res()},{once:!0})}),catch:()=>void 0})}}),${managedMatch[1]}=yield*${managedMatch[2]}({quotaFromProviderDraft:!0,resolveMaintenance:`;
+
+        const minManagedPos = out.indexOf(managedMatch[0], fpIdx);
+        if (minManagedPos !== -1) {
+          out =
+            out.slice(0, minManagedPos) +
+            agyMinBlock +
+            out.slice(minManagedPos + managedMatch[0].length);
+        }
+
+        // 4. Merge __t3AgyQuotaLoop into enrichSnapshot
+        out = out.replace(
+          enrichMatch[0],
+          () => `enrichSnapshot:({publishSnapshot:${pubArg}})=>${allFn}([${origEnrichExpr},__t3AgyQuotaLoop],{concurrency:"unbounded"})`,
+        );
+
+        // 5. Reset quota caches on clearAccountMetadata
+        out = out.replace(
+          /([A-Za-z0-9_$]+\(`AntigravityProvider\.clearAccountMetadata`\)\(function\*\(\)\{if\(yield\*[A-Za-z0-9_$]+,![A-Za-z0-9_$]+\.enabled\)return;)/,
+          '$1__t3AgyState.lastLogSig="";__t3AgyState.failStreak=0;__t3AgyState.geminiFailStreak=0;__t3AgyQuotaCaches.tok=null;__t3AgyQuotaCaches.proj=null;__t3AgyQuotaCaches.meta=null;',
+        );
+      }
+    }
   }
 
   return out;
@@ -4778,6 +4894,22 @@ export function patchQuotaPublisherBundle(pubText) {
     (_, ifPrefix, pubGuard = "", eqTail) =>
       `}, input.quotaFromProviderDraft ? nextSnapshot.usageLimits : state.snapshot.usageLimits);${ifPrefix}${pubGuard}${eqTail}`,
   );
+  // v0.1.15+ minified makeManagedServerProvider & publishEnrichedSnapshot
+  if (!pubUpdated.includes("quotaFromProviderDraft")) {
+    const minMgrRe = /([A-Za-z0-9_$]+\(`makeManagedServerProvider`\)\(function\*\(([A-Za-z0-9_$]+)\)\{)/;
+    const minPubRe = /([A-Za-z0-9_$]+\(`publishEnrichedSnapshot`\)\(function\*\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=yield\*[A-Za-z0-9_$]+\([A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=>\{if\(\4\.enrichmentGeneration!==\2\)return\[null,\4\];let [A-Za-z0-9_$]+=withUsageLimits\([^;]+?,)(\4\.snapshot\.usageLimits)(\);return \4\.published&&)/;
+    if (minMgrRe.test(pubUpdated) && minPubRe.test(pubUpdated)) {
+      pubUpdated = pubUpdated.replace(
+        minMgrRe,
+        (_, head, outerParam) => `${head}const __t3QuotaFromDraft=Boolean(${outerParam}.quotaFromProviderDraft);`,
+      );
+      pubUpdated = pubUpdated.replace(
+        minPubRe,
+        (_, pre, _genArg, snapArg, stateArg, oldUl, tail) =>
+          `${pre}(__t3QuotaFromDraft?${snapArg}.usageLimits:${oldUl})${tail}`,
+      );
+    }
+  }
   pubUpdated = pubUpdated.replace(
     /return \{\s*\.\.\.probed,\s*checkedAt:\s*published\.checkedAt,\s*windows:\s*published\.windows\s*\};/,
     (m) =>
@@ -4785,6 +4917,12 @@ export function patchQuotaPublisherBundle(pubText) {
         "windows: published.windows",
         "windows: published.windows,\n\t\t...(published.geminiQuotaWindows?.length && !probed.geminiQuotaWindows?.length ? { geminiQuotaWindows: published.geminiQuotaWindows } : {})",
       ),
+  );
+  // v0.1.15+ minified resolveUsageLimitsAfterProbe
+  pubUpdated = pubUpdated.replace(
+    /(function resolveUsageLimitsAfterProbe\([A-Za-z0-9_$]+\)\{let\{published:([A-Za-z0-9_$]+),probed:([A-Za-z0-9_$]+)\}=[A-Za-z0-9_$]+;[\s\S]{0,260}?\.\.\.\3,checkedAt:\2\.checkedAt,windows:\2\.windows)(\})/,
+    (_, pre, pubVar, probeVar, close) =>
+      `${pre},...(${pubVar}.geminiQuotaWindows?.length&&!${probeVar}.geminiQuotaWindows?.length?{geminiQuotaWindows:${pubVar}.geminiQuotaWindows}:{})}${close.slice(1)}`,
   );
   return pubUpdated;
 }
@@ -4794,18 +4932,27 @@ function patchTelemetryPrivacyBundle(src) {
 
   // 1. Make PostHog product analytics strictly opt-in (T3CODE_TELEMETRY_ENABLED defaults to false)
   out = out.replace(
-    /(enabled:\s*[A-Za-z0-9_$]+\("T3CODE_TELEMETRY_ENABLED"\)\.pipe\([A-Za-z0-9_$]+\()true(\)\))/g,
+    /(enabled:\s*[A-Za-z0-9_$]+\([`"']T3CODE_TELEMETRY_ENABLED[`"']\)\.pipe\([A-Za-z0-9_$]+\()true(\)\))/g,
     "$1false$2",
   );
   out = out.replace(
-    /(return\s+[A-Za-z0-9_$]+\("T3CODE_TELEMETRY_ENABLED"\)\.pipe\([A-Za-z0-9_$]+\()true(\),)/g,
+    /(return\s+[A-Za-z0-9_$]+\([`"']T3CODE_TELEMETRY_ENABLED[`"']\)\.pipe\([A-Za-z0-9_$]+\()true(\),)/g,
     "$1false$2",
+  );
+  // v0.1.15+ minified PostHog opt-in (default previously fell back to !isCiEnvironment)
+  out = out.replace(
+    /([A-Za-z0-9_$]+=[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\.enabled,\(\)=>)[A-Za-z0-9_$]+(\),[\s\S]{0,420}?return [A-Za-z0-9_$]+\(`T3CODE_TELEMETRY_ENABLED`\)\.pipe\([A-Za-z0-9_$]+\()[A-Za-z0-9_$]+(\),)/g,
+    "$1!1$2!1$3",
   );
 
   // 2. Make Axiom relay OTLP tracing strictly opt-in (only enabled when T3CODE_TELEMETRY_ENABLED=true)
   out = out.replace(
     /\(\{\s*telemetry,\s*t3,\s*spec\s*\}\)\s*=>\s*telemetry\.value !== false && !\(t3\.value \?\? spec\.value \?\? false\)/g,
     "({ telemetry, t3, spec }) => telemetry.value === true && !(t3.value ?? spec.value ?? false)",
+  );
+  out = out.replace(
+    /\(\{telemetry:([A-Za-z0-9_$]+),t3:([A-Za-z0-9_$]+),spec:([A-Za-z0-9_$]+)\}\)=>\(\1\.value\?\?!isCiEnvironment\([A-Za-z0-9_$]+\)\)/g,
+    "({telemetry:$1,t3:$2,spec:$3})=>($1.value===!0)",
   );
 
   return out;
@@ -5206,10 +5353,18 @@ async function main() {
     let text = readText(rel);
     let updated = text;
 
-    if (updated.includes("AGY_ACP_FORCE_FILE_STORAGE") || updated.includes("customApiEndpoint") || updated.includes("layerAssetRoute")) {
+    if (
+      updated.includes("AGY_ACP_FORCE_FILE_STORAGE") ||
+      updated.includes("customApiEndpoint") ||
+      updated.includes("layerAssetRoute") ||
+      updated.includes("makeAntigravityProvider") ||
+      updated.includes("Invalid static file path")
+    ) {
       updated = patchServerBundle(updated);
       if (updated.includes("__t3CacheApiHandle")) featureHits.serverCacheApi = true;
-      if (updated.includes("quotaFromProviderDraft: true")) needsDraftQuota = true;
+      if (updated.includes("quotaFromProviderDraft: true") || updated.includes("quotaFromProviderDraft:!0")) {
+        needsDraftQuota = true;
+      }
     }
     if (updated.includes("const ServerProviderUsageLimits = Struct({")) {
       updated = updated.replace(
@@ -5217,18 +5372,28 @@ async function main() {
         "windows: ForwardCompatibleArray(ServerProviderUsageWindow),\n\tgeminiQuotaWindows: optional(ForwardCompatibleArray(ServerProviderUsageWindow)),\n\t/**",
       );
       featureHits.geminiSidebarServerSchema = updated.includes("geminiQuotaWindows: optional(");
+    } else if (updated.includes("zeroSpendCap:") && updated.includes("ForwardCompatibleArray(")) {
+      updated = updated.replace(
+        /(checkedAt:[\w$]+,windows:([\w$]+)\(([\w$]+)\),)(zeroSpendCap:([\w$]+)\()/,
+        (_, prefix, array, window, rest, optional) =>
+          `${prefix}geminiQuotaWindows:${optional}(${array}(${window})),${rest}`,
+      );
+      if (updated.includes("geminiQuotaWindows:") && updated.includes("zeroSpendCap:")) {
+        featureHits.geminiSidebarServerSchema = true;
+      }
     }
-    if (updated.includes('fn("publishEnrichedSnapshot")')) {
+    if (updated.includes('fn("publishEnrichedSnapshot")') || updated.includes("(`publishEnrichedSnapshot`)")) {
       quotaPublisherBundle = rel;
     }
     if (
       updated.includes("T3CODE_TELEMETRY_ENABLED") ||
-      updated.includes("isRelayTracingEnabled =")
+      updated.includes("isRelayTracingEnabled =") ||
+      updated.includes("isRelayTracingEnabled=")
     ) {
       updated = patchTelemetryPrivacyBundle(updated);
       if (
-        updated.includes('("T3CODE_TELEMETRY_ENABLED").pipe(') &&
-        updated.includes("(false)")
+        (updated.includes('("T3CODE_TELEMETRY_ENABLED").pipe(') && updated.includes("(false)")) ||
+        (updated.includes("(`T3CODE_TELEMETRY_ENABLED`).pipe(") && updated.includes("(!1)"))
       ) {
         featureHits.telemetryOptIn = true;
       }
@@ -5242,7 +5407,10 @@ async function main() {
   if (needsDraftQuota && quotaPublisherBundle) {
     const pubText = readText(quotaPublisherBundle);
     const pubUpdated = patchQuotaPublisherBundle(pubText);
-    if (pubUpdated.includes("input.quotaFromProviderDraft ? nextSnapshot.usageLimits")) {
+    if (
+      pubUpdated.includes("input.quotaFromProviderDraft ? nextSnapshot.usageLimits") ||
+      pubUpdated.includes("__t3QuotaFromDraft?")
+    ) {
       writeTextIfChanged(quotaPublisherBundle, pubUpdated, "server-runtime");
       featureHits.runtimeOauth = true;
     }

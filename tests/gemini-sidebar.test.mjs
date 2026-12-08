@@ -387,3 +387,46 @@ test("client __t3StabilizeQuotaProviders prevents transient disappearance while 
   const rFail = stabilize([{ ...baseProv, usageLimits: { windows: [], unavailable: { reason: "probeFailed", message: "boom" } } }], 2_005_000);
   assert.equal(rFail[0].usageLimits.unavailable.reason, "probeFailed");
 });
+
+test("v0.1.15 minified Rolldown bundles patch cleanly across server, quota publisher, and topbar memo cache", () => {
+  const minServerFixture = `const dummy=Ml({try:()=>new Promise((e,t)=>{})}),x=z(function*(){let[p,m,h]=yield*vf([a,b,c],{concurrency:\`unbounded\`});}),CE=Y4(\`GET\`,\`\${gT}/*\`,z(function*(){let e=yield*O2,t=mr(e);if(Cf(t))return d0(\`Bad Request\`,{status:400});let n=t.value.pathname.slice(\`\${gT}/\`.length),r=n.indexOf(\`/\`);return d0(\`Not Found\`,{status:404})})),wE=Y4(\`POST\`,\`\${Ao}/*\`,z(function*(){}));const routes=Zf(a,CE,wE,b);const s=M(()=>{o.signal.aborted||o.abort()});const fP=L(\`makeAntigravityProvider\`)(function*(e,t){let o={},s=yield*Eb({draft:o,authRevision:0}),b=L(\`AntigravityProvider.refreshUsage\`)(function*(e=!1){if(!t.probeUsage)return;yield*Pb(s,t=>({...t,draft:{...t.draft,usageLimits:e}}))}),x=z(function*(){let n=yield*wb(s);return n}),ne=L(\`AntigravityProvider.clearAccountMetadata\`)(function*(){if(yield*x,!e.enabled)return;return}),w=Y(null),T=yield*ws({resolveMaintenance:()=>w,getSettings:Y(e),enrichSnapshot:({publishSnapshot:e})=>Yg(Tb(s),x_(Xg,()=>wb(s))).pipe(dg(n=>t.stampIdentity(n.draft).pipe(H(e))))});return T});const run=z(function*(){let we=yield*_N({instanceId:e,makeRuntime:xe,onAuthenticated:(e,t)=>Eu(()=>De.onSignedIn).pipe(O(Ce(e,t))),onSignedOut:Eu(()=>De.onSignedOut),usesBrowser:!0}),Ee=yield*xP({profileDirectory:ne,authMethod:C.authMethod}),De=yield*fP(S,{environment:T});return De});`;
+  const patchedSrv = patchServerBundle(minServerFixture);
+  assert.ok(patchedSrv.includes("__t3CacheApiHandle"), "v0.1.15 serverCacheApi must match");
+  assert.ok(patchedSrv.includes(",CE,__t3LayerCacheCleanRoute,wE,"), "v0.1.15 POST cache route must mount");
+  assert.ok(patchedSrv.includes("__t3SnapshotAgyOAuth"), "v0.1.15 OAuth isolation must match");
+  assert.ok(patchedSrv.includes("profileDirectory:ne,environment:T"), "v0.1.15 profileDirectory must pass into fP");
+  assert.ok(patchedSrv.includes("AntigravityProvider.refreshUsage`)(function*(e=!1){return;"), "v0.1.15 refreshUsage must short-circuit");
+  assert.ok(patchedSrv.includes("quotaFromProviderDraft:!0"), "v0.1.15 quotaFromProviderDraft must be enabled");
+  assert.ok(patchedSrv.includes("__t3AgyQuotaLoop],{concurrency:\"unbounded\"}"), "v0.1.15 quota loop must merge into enrichSnapshot");
+  assert.ok(patchedSrv.includes('__t3AgyState.lastLogSig="";'), "v0.1.15 clearAccountMetadata must reset caches");
+  // Verify generated JS parses cleanly
+  new Function(patchedSrv.replace(/\bexport\b/g, ""));
+
+  const minRtFixture = `function resolveUsageLimitsAfterProbe(e){let{published:t,probed:n}=e;return n?.unavailable?.reason===\`probeFailed\`&&t&&!t.unavailable?t:t&&n&&!t.unavailable&&!n.unavailable&&!n.needsUsageAccess&&Date.parse(t.checkedAt)>Date.parse(n.checkedAt)?{...n,checkedAt:t.checkedAt,windows:t.windows}:n}const Pb=z(\`makeManagedServerProvider\`)(function*(e){let v=z(\`publishEnrichedSnapshot\`)(function*(e,t){let n=yield*Wh(l,n=>{if(n.enrichmentGeneration!==e)return[null,n];let r=withUsageLimits(n.usageAuthLabel===void 0?t:{...t,auth:{...t.auth,label:n.usageAuthLabel??void 0}},n.snapshot.usageLimits);return n.published&&Cl(n.snapshot,r)?[null,n]:[r,{...n,snapshot:r,published:!0}]});return n});return v});`;
+  const patchedRt = patchQuotaPublisherBundle(minRtFixture);
+  assert.ok(patchedRt.includes("const __t3QuotaFromDraft=Boolean(e.quotaFromProviderDraft);"), "v0.1.15 must capture outer param before shadowed e");
+  assert.ok(patchedRt.includes("(__t3QuotaFromDraft?t.usageLimits:n.snapshot.usageLimits)"), "v0.1.15 publishEnrichedSnapshot must honor __t3QuotaFromDraft");
+  const resolveV15 = vm.runInNewContext(
+    patchedRt.slice(0, patchedRt.indexOf("const Pb=")) + "\nresolveUsageLimitsAfterProbe",
+  );
+  const mergedV15 = resolveV15({
+    published: {
+      checkedAt: "2026-12-08T04:05:00.000Z",
+      windows: [{ id: "gemini-session", usedPercent: 12 }],
+      geminiQuotaWindows: [{ id: "gemini-weekly", usedPercent: 25 }],
+    },
+    probed: {
+      checkedAt: "2026-12-08T04:00:00.000Z",
+      windows: [{ id: "gemini-5h", usedPercent: 10 }],
+    },
+  });
+  assert.equal(mergedV15.geminiQuotaWindows?.[0]?.id, "gemini-weekly");
+
+  const topbarV15 = `
+    var X=(0,R.memo)(function(e){let n=(0,Q.c)(2),{activeThreadEnvironmentId:a}=e;return ${JSON.stringify("x".repeat(160))}});
+    var TD=(0,R.memo)(function(p){let n=(0,Q.c)(4),{composerDraftTarget:d,routeThreadRef:r,activeThread:at,activeThreadRuns:rn,phase:ph,z:z1}=p;return (0,J.jsx)("div",{children:(0,J.jsxs)("form",{"data-chat-composer-form":"true",...x,children:[h,(0,J.jsx)("div",{className:"relative",children:(0,J.jsx)(M.Main,{children:(0,J.jsx)("div",{children:null})})})]})});});
+    function View(e){let n=(0,Q.c)(600),td=e.td,E=e.ref,Zr=e.at,Q0;n[583]!==td?(Q0=Xd?(0,J.jsx)(TD,{canOperateThread:!0,routeThreadRef:E,activeThread:Zr,activeThreadRuns:td?.runs??[]}):null,n[583]=td):Q0=n[584];const top=(0,J.jsx)(X,{activeThreadEnvironmentId:e.environmentId,activeThreadId:e.id,x:1});const u={usage:{providerInstanceId:pid,providers:provs,sources:srcs,contextWindow:cw}};return [top,Q0,u]}
+  `;
+  const patchedTopbarV15 = patchChatTopbarBundle(topbarV15);
+  assert.ok(patchedTopbarV15.includes("publishComposerLive"), "v0.1.15 non-t memo cache var (n[583]) must trigger publishComposerLive");
+});
