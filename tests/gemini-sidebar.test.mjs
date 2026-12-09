@@ -430,3 +430,206 @@ test("v0.1.15 minified Rolldown bundles patch cleanly across server, quota publi
   const patchedTopbarV15 = patchChatTopbarBundle(topbarV15);
   assert.ok(patchedTopbarV15.includes("publishComposerLive"), "v0.1.15 non-t memo cache var (n[583]) must trigger publishComposerLive");
 });
+
+test("OAuth client extraction preserves binary index alignment, cross-pairs distant Go strings, and reuses fresh file access_token", async () => {
+  const cid0 = "8843549" + "19052-" + "a".repeat(20) + ".apps." + "googleusercontent.com";
+  const cid1 = "1071006" + "060591-" + "b".repeat(20) + ".apps." + "googleusercontent.com";
+  const sec0 = "GOCS" + "PX-" + "0".repeat(28);
+  const sec1 = "GOCS" + "PX-" + "1".repeat(28);
+  // Simulate Go binary layout where secrets and client IDs sit >8KB apart
+  const fakeBin = sec0 + "x".repeat(60) + sec1 + "y".repeat(12000) + cid0 + "z".repeat(60) + cid1;
+  const binPath = "/tools/darwin-arm64/versions/rel-1/antigravity";
+
+  // 1. Fresh access_token in antigravity-oauth-token succeeds without calling oauth2.googleapis.com/token
+  let tokenCalls = 0;
+  const fastLimits = await fetchAntigravityQuotaWithDiagnostics({
+    profileDirectory: "/p/u/p/ag/inst1",
+    toolsRoot: "/tools",
+    platform: "darwin",
+    arch: "arm64",
+    nowMs: () => Date.parse("2026-12-09T08:00:00Z"),
+    fs: {
+      existsSync: fp => fp.endsWith("/antigravity-oauth-token"),
+      readFileSync: () => JSON.stringify({
+        token: {
+          access_token: "ya29.fresh_test_access_token_1234567890",
+          refresh_token: "1//test_refresh",
+          expiry: "2026-12-09T09:00:00Z",
+        },
+      }),
+    },
+    cp: {},
+    fetchImpl: async (url) => {
+      if (url.endsWith("/token")) { tokenCalls += 1; return new Response(null, { status: 500 }); }
+      if (url.endsWith(":loadCodeAssist")) return Response.json({ cloudaicompanionProject: "proj-1" });
+      if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-test": aggregate } });
+      return Response.json({ groups: [{ buckets: [weekly, fiveHour] }] });
+    },
+  });
+  assert.equal(tokenCalls, 0, "should reuse fresh access_token without OAuth refresh");
+  assert.equal(fastLimits.unavailable, undefined);
+  assert.equal(fastLimits.geminiQuotaWindows.length, 2);
+
+  // 2. Expired file access_token -> binary scan pairs cid1 + sec1 (original index 1) on first try, and cross-pairs when swapped
+  for (const [validCid, validSec] of [[cid1, sec1], [cid1, sec0]]) {
+    const triedPairs = [];
+    const caches = { tok: null, proj: null, meta: null };
+    const refreshed = await fetchAntigravityQuotaWithDiagnostics({
+      profileDirectory: "/p/u/p/ag/inst1",
+      toolsRoot: "/tools",
+      platform: "darwin",
+      arch: "arm64",
+      nowMs: () => Date.parse("2026-12-09T10:00:00Z"),
+      caches,
+      fs: {
+        existsSync: fp => fp.endsWith("/antigravity-oauth-token") || fp.endsWith("/active.json") || fp === binPath,
+        statSync: () => ({ isFile: () => true }),
+        readFileSync: (fp) => {
+          if (fp.endsWith("/active.json")) return JSON.stringify({ releaseId: "rel-1" });
+          if (fp === binPath) return fakeBin;
+          return JSON.stringify({
+            token: {
+              access_token: "ya29.expired_test_access_token_123456",
+              refresh_token: "1//test_refresh",
+              expiry: "2026-12-09T09:00:00Z",
+            },
+          });
+        },
+      },
+      cp: {},
+      fetchImpl: async (url, opts) => {
+        if (url.endsWith("/token")) {
+          const cid = opts.body.get("client_id");
+          const sec = opts.body.get("client_secret");
+          triedPairs.push([cid, sec]);
+          if (cid === validCid && sec === validSec) {
+            return Response.json({ access_token: "ya29.refreshed_ok", expires_in: 3600 });
+          }
+          return Response.json({ error: "invalid_client", error_description: "The provided client secret is invalid." }, { status: 401 });
+        }
+        if (url.endsWith(":loadCodeAssist")) return Response.json({ cloudaicompanionProject: "proj-1" });
+        if (url.endsWith(":fetchAvailableModels")) return Response.json({ models: { "gemini-test": aggregate } });
+        return Response.json({ groups: [{ buckets: [weekly, fiveHour] }] });
+      },
+    });
+    assert.equal(refreshed.unavailable, undefined, `refresh should succeed for valid pair (${validCid.slice(0, 12)}, ${validSec.slice(0, 10)})`);
+    assert.equal(caches.meta.id, validCid);
+    assert.equal(caches.meta.s, validSec);
+    if (validCid === cid1 && validSec === sec1) {
+      assert.equal(triedPairs.length, 1, "original index-aligned non-8843549 pair (cid1, sec1) must be tried first");
+    }
+  }
+});
+
+test("auto-detects macOS scutil/env HTTPS proxy via pure-Node CONNECT tunnel and prioritizes last working host", async () => {
+  const seenHosts = [];
+  const caches = { tok: null, proj: null, meta: null };
+  // 1. Verify host caching: first run succeeds on prod -> caches.host = "prod"; second run tries prod first
+  for (let pass = 1; pass <= 2; pass += 1) {
+    const res = await fetchAntigravityQuotaWithDiagnostics({
+      profileDirectory: "/p/u/p/ag/inst1",
+      caches,
+      fs: {
+        existsSync: fp => fp.endsWith("/acp_token.json"),
+        readFileSync: () => JSON.stringify({
+          client_id: "quota-test-client.apps.googleusercontent.com",
+          client_secret: "test-client-secret",
+          refresh_token: "test-refresh",
+        }),
+      },
+      cp: {},
+      fetchImpl: async (url) => {
+        if (url.endsWith("/token")) return Response.json({ access_token: "test-tok", expires_in: 3600 });
+        if (url.endsWith(":retrieveUserQuotaSummary")) return Response.json({ groups: [{ buckets: [weekly, fiveHour] }] });
+        const host = new URL(url).hostname;
+        if (url.endsWith(":loadCodeAssist") || url.endsWith(":fetchAvailableModels")) seenHosts.push(`${pass}:${host}`);
+        if (host.includes("sandbox")) return new Response(null, { status: 403 });
+        if (url.endsWith(":loadCodeAssist")) return Response.json({ cloudaicompanionProject: "p1" });
+        return Response.json({ models: { "gemini-test": aggregate } });
+      },
+    });
+    assert.equal(res.unavailable, undefined);
+  }
+  assert.equal(caches.host, "prod");
+  assert.ok(seenHosts.some(h => h === "1:daily-cloudcode-pa.sandbox.googleapis.com"), "pass 1 tries sandbox first");
+  assert.equal(
+    seenHosts.filter(h => h.startsWith("2:")).every(h => h === "2:cloudcode-pa.googleapis.com"),
+    true,
+    "pass 2 goes straight to cached prod host without hitting sandbox",
+  );
+
+  // 2. Verify macOS scutil --proxy parsing & pure-Node CONNECT tunnel invocation (mocked http/tls/https)
+  const connectCalls = [];
+  const proxyCaches = { tok: null, proj: null, meta: null };
+  const fakeSocket = { destroy() {} };
+  const fakeTls = { on() {}, destroy() {} };
+  const makeEmitter = () => {
+    const listeners = {};
+    return {
+      on(ev, fn) { (listeners[ev] ||= []).push(fn); return this; },
+      emit(ev, ...args) { for (const fn of listeners[ev] || []) fn(...args); },
+      write() {},
+      destroy() {},
+      end() {},
+    };
+  };
+  const proxied = await fetchAntigravityQuotaWithDiagnostics({
+    profileDirectory: "/p/u/p/ag/inst1",
+    platform: "darwin",
+    env: {},
+    caches: proxyCaches,
+    fs: {
+      existsSync: fp => fp.endsWith("/antigravity-oauth-token"),
+      readFileSync: () => JSON.stringify({
+        token: {
+          access_token: "ya29.fresh_proxy_test_token_1234567890",
+          refresh_token: "1//test_refresh",
+          expiry: new Date(Date.now() + 3600_000).toISOString(),
+        },
+      }),
+    },
+    cp: {
+      execFileSync: (bin, args) => {
+        assert.ok(bin === "/usr/sbin/scutil" || bin === "scutil");
+        assert.deepEqual(args, ["--proxy"]);
+        return "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSProxy : 127.0.0.1\n  HTTPSPort : 7897\n}\n";
+      },
+    },
+    http: {
+      request(opts) {
+        connectCalls.push({ host: opts.host, port: opts.port, method: opts.method, path: opts.path });
+        const req = makeEmitter();
+        req.end = () => queueMicrotask(() => req.emit("connect", { statusCode: 200 }, fakeSocket));
+        return req;
+      },
+    },
+    https: {
+      Agent: class FakeAgent { constructor(o) { this.opts = o; } },
+      request(opts, cb) {
+        assert.equal(opts.socket, fakeSocket, "proxied https.request must pass CONNECT socket directly");
+        assert.equal(opts.agent?.opts?.keepAlive, false, "proxied https.request must use keepAlive:false Agent");
+        const req = makeEmitter();
+        req.end = () => {
+          const res = makeEmitter();
+          res.statusCode = opts.hostname.includes("sandbox") ? 403 : 200;
+          cb(res);
+          const payload = opts.path.includes("loadCodeAssist")
+            ? JSON.stringify({ cloudaicompanionProject: "proxy-proj" })
+            : opts.path.includes("retrieveUserQuotaSummary")
+              ? JSON.stringify({ groups: [{ buckets: [weekly, fiveHour] }] })
+              : JSON.stringify({ models: { "gemini-test": aggregate } });
+          queueMicrotask(() => {
+            res.emit("data", Buffer.from(payload));
+            res.emit("end");
+          });
+        };
+        return req;
+      },
+    },
+  });
+  assert.equal(proxied.unavailable, undefined);
+  assert.equal(proxyCaches.proxy?.val?.host, "127.0.0.1");
+  assert.equal(proxyCaches.proxy?.val?.port, 7897);
+  assert.ok(connectCalls.length >= 2 && connectCalls.every(c => c.method === "CONNECT" && c.port === 7897));
+  assert.equal(proxied.geminiQuotaWindows.length, 2);
+});

@@ -3794,11 +3794,168 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
     const __fs = ctx?.fs || process.getBuiltinModule("node:fs");
     const __p = ctx?.path || process.getBuiltinModule("node:path");
     const __cp = ctx?.cp || process.getBuiltinModule("node:child_process");
-    const __fetch = ctx?.fetchImpl || globalThis.fetch;
+    const __http = ctx?.http || process.getBuiltinModule?.("node:http");
+    const __https = ctx?.https || process.getBuiltinModule?.("node:https");
+    const __env = ctx?.env || process.env || {};
     const __platform = ctx?.platform || process.platform;
     const __arch = ctx?.arch || process.arch;
     const caches = ctx?.caches || { tok: null, proj: null, meta: null };
-    const timeoutMs = Number.isFinite(ctx?.timeoutMs) ? ctx.timeoutMs : 8000;
+    const timeoutMs = Number.isFinite(ctx?.timeoutMs) ? ctx.timeoutMs : 10000;
+
+    const parseProxyUrl = (raw) => {
+      if (typeof raw !== "string" || !raw.trim()) return null;
+      try {
+        const s = /^[a-z]+:\/\//i.test(raw.trim()) ? raw.trim() : "http://" + raw.trim();
+        const u = new URL(s);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+        const port = Number(u.port) || (u.protocol === "https:" ? 443 : 80);
+        if (!u.hostname || !Number.isFinite(port) || port <= 0) return null;
+        const auth = u.username || u.password
+          ? "Basic " + Buffer.from(decodeURIComponent(u.username) + ":" + decodeURIComponent(u.password)).toString("base64")
+          : null;
+        return { host: u.hostname, port, auth };
+      } catch {
+        return null;
+      }
+    };
+
+    const resolveHttpsProxy = () => {
+      const now = nowFn();
+      if (caches.proxy && caches.proxy.checkedAt + 30000 > now) return caches.proxy.val;
+      let proxy =
+        parseProxyUrl(__env.HTTPS_PROXY || __env.https_proxy || __env.HTTP_PROXY || __env.http_proxy) || null;
+      if (!proxy && __platform === "darwin" && __cp?.execFileSync) {
+        for (const scBin of ["/usr/sbin/scutil", "scutil"]) {
+          try {
+            const out = __cp.execFileSync(scBin, ["--proxy"], {
+              encoding: "utf8",
+              timeout: 1500,
+              stdio: ["ignore", "pipe", "ignore"],
+            });
+            const pick = (prefix) => {
+              const en = new RegExp(`\\b${prefix}Enable\\s*:\\s*1\\b`).test(out);
+              if (!en) return null;
+              const h = out.match(new RegExp(`\\b${prefix}Proxy\\s*:\\s*(\\S+)`))?.[1];
+              const pt = Number(out.match(new RegExp(`\\b${prefix}Port\\s*:\\s*(\\d+)`))?.[1]);
+              return h && Number.isFinite(pt) && pt > 0 ? { host: h, port: pt, auth: null } : null;
+            };
+            proxy = pick("HTTPS") || pick("HTTP");
+            break;
+          } catch {}
+        }
+      }
+      caches.proxy = { checkedAt: now, val: proxy };
+      return proxy;
+    };
+
+    const fetchViaProxy = (targetUrl, init, proxy) =>
+      new Promise((resolve, reject) => {
+        const u = new URL(targetUrl);
+        const bodyBuf =
+          init?.body == null
+            ? null
+            : Buffer.isBuffer(init.body)
+              ? init.body
+              : Buffer.from(typeof init.body === "string" ? init.body : String(init.body), "utf8");
+        const reqHeaders = { ...(init?.headers || {}) };
+        if (bodyBuf && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === "content-length")) {
+          reqHeaders["Content-Length"] = String(bodyBuf.length);
+        }
+        if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === "connection")) {
+          reqHeaders.Connection = "close";
+        }
+        const connectHeaders = { Host: `${u.hostname}:${u.port || 443}` };
+        if (proxy.auth) connectHeaders["Proxy-Authorization"] = proxy.auth;
+        let settled = false;
+        const done = (fn, val) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          fn(val);
+        };
+        let connectReq = null;
+        let tunnelSock = null;
+        let hreq = null;
+        const timer = setTimeout(() => {
+          const err = new Error("The operation was aborted due to timeout");
+          err.name = "TimeoutError";
+          try { connectReq?.destroy(); } catch {}
+          try { hreq?.destroy(); } catch {}
+          try { tunnelSock?.destroy(); } catch {}
+          done(reject, err);
+        }, timeoutMs);
+        connectReq = __http.request({
+          host: proxy.host,
+          port: proxy.port,
+          method: "CONNECT",
+          path: `${u.hostname}:${u.port || 443}`,
+          headers: connectHeaders,
+        });
+        connectReq.on("connect", (res, socket) => {
+          if (res.statusCode !== 200) {
+            socket.destroy();
+            const err = new Error("Proxy CONNECT HTTP " + res.statusCode);
+            err.isProxyError = true;
+            done(reject, err);
+            return;
+          }
+          tunnelSock = socket;
+          const agent = typeof __https.Agent === "function" ? new __https.Agent({ keepAlive: false }) : undefined;
+          hreq = __https.request(
+            {
+              hostname: u.hostname,
+              port: u.port || 443,
+              path: u.pathname + u.search,
+              method: init?.method || "GET",
+              headers: reqHeaders,
+              ...(agent ? { agent } : {}),
+              socket,
+              servername: u.hostname,
+            },
+            (hres) => {
+              const chunks = [];
+              hres.on("data", (c) => chunks.push(c));
+              hres.on("end", () => {
+                const rawText = Buffer.concat(chunks).toString("utf8");
+                const status = hres.statusCode || 0;
+                done(resolve, {
+                  ok: status >= 200 && status < 300,
+                  status,
+                  text: async () => rawText,
+                  json: async () => JSON.parse(rawText),
+                });
+              });
+              hres.on("error", (err) => done(reject, err));
+            },
+          );
+          hreq.on("error", (err) => done(reject, err));
+          if (bodyBuf) hreq.write(bodyBuf);
+          hreq.end();
+        });
+        connectReq.on("error", (err) => {
+          err.isProxyError = true;
+          done(reject, err);
+        });
+        connectReq.end();
+      });
+
+    const __fetch = ctx?.fetchImpl
+      ? ctx.fetchImpl
+      : async (url, init) => {
+          const proxy = __http && __https ? resolveHttpsProxy() : null;
+          if (proxy) {
+            try {
+              return await fetchViaProxy(url, init, proxy);
+            } catch (err) {
+              if (err?.isProxyError) {
+                caches.proxy = null;
+                return globalThis.fetch(url, init);
+              }
+              throw err;
+            }
+          }
+          return globalThis.fetch(url, init);
+        };
 
     const isLikelyCid = (id) =>
       typeof id === "string" && id.trim().length > 25 && id.trim().endsWith(".apps.googleusercontent.com");
@@ -3828,12 +3985,34 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
     let refresh = tok?.refresh_token || tok?.token?.refresh_token || null;
     let refreshSource = refresh ? "acp_token.json" : "";
     const tokProjectId = tok?.project_id || tok?.projectId || null;
+    let fileAccessToken = null;
+    let fileAccessExpiresAt = 0;
+    const considerFileAccessToken = (obj) => {
+      if (!obj || typeof obj !== "object") return;
+      const tObj = obj.token && typeof obj.token === "object" ? obj.token : obj;
+      const at = typeof tObj.access_token === "string" && tObj.access_token.trim().length > 20 ? tObj.access_token.trim() : null;
+      if (!at) return;
+      const expRaw = tObj.expiry ?? tObj.expires_at ?? tObj.expiresAt ?? obj.expiry ?? obj.expires_at ?? obj.expiresAt;
+      let expMs = 0;
+      if (typeof expRaw === "number" && Number.isFinite(expRaw)) {
+        expMs = expRaw > 1e12 ? expRaw : expRaw * 1000;
+      } else if (typeof expRaw === "string" && expRaw.trim()) {
+        const parsed = Date.parse(expRaw);
+        if (Number.isFinite(parsed)) expMs = parsed;
+      }
+      if (expMs > fileAccessExpiresAt) {
+        fileAccessToken = at;
+        fileAccessExpiresAt = expMs;
+      }
+    };
+    considerFileAccessToken(tok);
 
     if (__fs.existsSync(oauthPath)) {
       try {
         oauthParsed = JSON.parse(__fs.readFileSync(oauthPath, "utf8"));
         const keys = oauthParsed && typeof oauthParsed === "object" ? Object.keys(oauthParsed).slice(0, 8) : [];
         srcNotes.push("antigravity-oauth-token=ok(keys:" + keys.join(",") + ")");
+        considerFileAccessToken(oauthParsed);
         if (!refresh) {
           refresh = oauthParsed?.token?.refresh_token || oauthParsed?.refresh_token || null;
           if (refresh) refreshSource = "antigravity-oauth-token";
@@ -3857,6 +4036,7 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
           ? Buffer.from(kc.slice(18), "base64").toString("utf8")
           : kc;
         const parsed = JSON.parse(jsonStr);
+        considerFileAccessToken(parsed);
         refresh = parsed?.token?.refresh_token || parsed?.refresh_token || null;
         if (refresh) refreshSource = "keychain";
         srcNotes.push(refresh ? "keychain=ok" : "keychain=no-refresh");
@@ -3865,7 +4045,8 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
       }
     }
 
-    if (!refresh) {
+    const hasFreshFileAccess = Boolean(fileAccessToken && fileAccessExpiresAt > nowFn() + 120000);
+    if (!refresh && !hasFreshFileAccess) {
       return makeUnavailable("no-refresh-token", "No OAuth refresh_token (" + srcNotes.join("; ") + ")");
     }
 
@@ -3976,42 +4157,61 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
               if (candidates.length > beforeLen) addedFromBin += 1;
             }
           }
-          // Index-aligned fallback when constants are placed farther apart
+          // Index-aligned fallback preserving original binary order first (non-8843549 first, keeping original index i),
+          // then bounded Cartesian cross-product (Go binaries group string literals by length so cid/sec may be >4KB apart & reordered).
+          const origPairIdxs = [];
+          for (let i = 0; i < Math.min(uniqCids.length, uniqSecs.length); i += 1) {
+            if (!uniqCids[i].startsWith("8843549")) origPairIdxs.push(i);
+          }
+          for (let i = 0; i < Math.min(uniqCids.length, uniqSecs.length); i += 1) {
+            if (uniqCids[i].startsWith("8843549")) origPairIdxs.push(i);
+          }
+          for (const idx of origPairIdxs) {
+            if (addedFromBin >= 16) break;
+            const beforeLen = candidates.length;
+            addCandidate(uniqCids[idx], uniqSecs[idx], "binary-idx");
+            if (candidates.length > beforeLen) addedFromBin += 1;
+          }
           const orderedUniqCids = uniqCids
             .filter((x) => !x.startsWith("8843549"))
             .concat(uniqCids.filter((x) => x.startsWith("8843549")));
-          for (let i = 0; i < Math.min(orderedUniqCids.length, uniqSecs.length) && addedFromBin < 6; i += 1) {
-            const beforeLen = candidates.length;
-            addCandidate(orderedUniqCids[i], uniqSecs[i], "binary-idx");
-            if (candidates.length > beforeLen) addedFromBin += 1;
+          for (const cidVal of orderedUniqCids) {
+            for (const secVal of uniqSecs) {
+              if (addedFromBin >= 16) break;
+              const beforeLen = candidates.length;
+              addCandidate(cidVal, secVal, "binary-cross");
+              if (candidates.length > beforeLen) addedFromBin += 1;
+            }
+            if (addedFromBin >= 16) break;
           }
           if (addedFromBin > 0) break;
         }
       } catch {}
     };
 
-    if (candidates.length === 0) scanBinaryCandidates();
-    if (candidates.length === 0) {
-      return makeUnavailable(
-        "no-oauth-client",
-        "refresh_token from " +
-          refreshSource +
-          " but no OAuth client_id/secret found (tokenFileClient=" +
-          (tokHasClient ? "yes" : "no") +
-          ", binFound=" +
-          binStats.found +
-          ", binCids=" +
-          binStats.cids +
-          ", binSecs=" +
-          binStats.secs +
-          ")",
-      );
-    }
-
     let accessToken = null;
     if (caches.tok && caches.tok.refresh === refresh && caches.tok.expiresAt > nowFn() + 120000) {
       accessToken = caches.tok.accessToken;
+    } else if (hasFreshFileAccess) {
+      accessToken = fileAccessToken;
     } else {
+      if (candidates.length === 0) scanBinaryCandidates();
+      if (candidates.length === 0) {
+        return makeUnavailable(
+          "no-oauth-client",
+          "refresh_token from " +
+            refreshSource +
+            " but no OAuth client_id/secret found (tokenFileClient=" +
+            (tokHasClient ? "yes" : "no") +
+            ", binFound=" +
+            binStats.found +
+            ", binCids=" +
+            binStats.cids +
+            ", binSecs=" +
+            binStats.secs +
+            ")",
+        );
+      }
       let lastOauthErr = "";
       let tried = 0;
       for (let i = 0; i < candidates.length; i += 1) {
@@ -4078,6 +4278,11 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
       { name: "daily-sandbox", url: "https://daily-cloudcode-pa.sandbox.googleapis.com" },
       { name: "prod", url: "https://cloudcode-pa.googleapis.com" },
     ];
+    if (caches.host) {
+      hosts.sort((a, b) => (a.name === caches.host ? -1 : b.name === caches.host ? 1 : 0));
+    } else if (caches.proj?.host) {
+      hosts.sort((a, b) => (a.url === caches.proj.host ? -1 : b.url === caches.proj.host ? 1 : 0));
+    }
     const hdrs = {
       Authorization: "Bearer " + accessToken,
       "Content-Type": "application/json",
@@ -4148,6 +4353,8 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
             }
           } catch (err) {
             lcTrace = "net:" + shortErr(err);
+            hostTraces.push(host.name + "[lc=" + lcTrace + ",fm=skip]");
+            continue;
           }
         }
 
@@ -4174,6 +4381,7 @@ export async function fetchAntigravityQuotaWithDiagnostics(ctx) {
         if (modelCount > 0) {
           fm = body;
           fmHost = host.name;
+          caches.host = host.name;
           fmTrace = "200(models=" + modelCount + ")";
           hostTraces.push(host.name + "[lc=" + lcTrace + ",fm=" + fmTrace + "]");
           break;
