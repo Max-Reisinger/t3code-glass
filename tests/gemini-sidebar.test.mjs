@@ -822,13 +822,14 @@ test("Project Focus Sidebar patches default boringSidebarEnabled, native updater
     "return (0,Q.jsx)(L_,{fixedHeader:(0,Q.jsx)(Qg,{className:`z-[1]`,children:(0,Q.jsx)(lj,{hasProjects:!0,isSearching:Rt,onClearSearch:xi})})});",
   ].join("");
   const patchedMain = patchSidebarFocusBundle(mainSrc);
-  assert.ok(patchedMain.includes("[__t3SbFilter,__t3SetSbFilter]=(0,Z.useState)(\"all\")"), "sidebar filter state must be injected");
-  assert.ok(patchedMain.includes('if(__t3SbFilter==="live")'), "live status filter must be injected");
-  assert.ok(patchedMain.includes('if(__t3SbFilter==="groups")'), "groups filter must be injected");
+  assert.ok(patchedMain.includes('"z-[1] t3-sb-hdr-row"'), "single-row header wrapper must be injected");
+  assert.ok(!patchedMain.includes("__t3SbFilter"), "redundant All/Live filter chips must not be injected");
   assert.ok(patchedMain.includes('"t3-sb-shelf"'), "pinned & active Glass shelf must be injected");
+  assert.ok(patchedMain.includes('"t3-sb-shelf-pin"') && !patchedMain.includes("📌"), "monochrome SVG pin must replace emoji");
+  assert.ok(patchedMain.includes('"t3-sb-fold-btn"'), "collapse-all button must live inside Projects header");
   assert.ok(patchedMain.includes('"t3-sb-sec-projects"') && patchedMain.includes('"t3-sb-sec-solo"'), "4-tier Projects and Standalone sections must be injected");
   assert.ok(patchedMain.includes("glass-sidebar-focus-seeded-v1"), "one-time Project Focus auto-seed must be present");
-  assert.ok(patchedMain.includes("jsx)(__T3SidebarFocusBar,{"), "focus toolbar must mount inside fixedHeader");
+  assert.ok(patchedMain.includes("jsx)(__T3SidebarFocusBar,{"), "inline view switcher must mount inside fixedHeader");
   assert.ok(patchedMain.includes("globalThis.__t3NativeUpdateSettings({boringSidebarEnabled:Boolean(__next)})"), "view switcher must call native updater");
   assert.equal(patchSidebarFocusBundle(patchedMain), patchedMain, "sidebar focus patch must be idempotent");
 });

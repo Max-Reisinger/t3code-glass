@@ -3994,7 +3994,7 @@ export function patchSidebarFocusSettingsBundle(src) {
   return out;
 }
 
-// Project Focus Sidebar UI (v0.1.16+): compact Glass focus strip (All / Live / Groups + Collapse All + Project/Stream switcher)
+// Project Focus Sidebar UI (v0.1.16+): single-row view switcher + 4-tier monochrome Glass hierarchy
 export function patchSidebarFocusBundle(src) {
   if (src.includes("__T3SidebarFocusBar")) return src;
   let out = src;
@@ -4036,33 +4036,14 @@ export function patchSidebarFocusBundle(src) {
 
   const reactNs = searchStateMatch[3];
   const [, pinnedVar, activeVar, workingVar, foldersVar, toggleFolderFn, , sectionByKeyVar] = sidebarVarsMatch;
-  const [fixedHdrFull, jsxNs, hdrWrapComp, searchBarJsx, isSearchingVar] = fixedHdrMatch;
+  const [fixedHdrFull, jsxNs, hdrWrapComp, searchBarJsx] = fixedHdrMatch;
   const [loopFull, loopPrefix, outArrVar, rowRenderFn] = loopMatch;
 
-  // 1. Add sidebar focus filter state alongside native search state (zero memo-slot conflict)
-  out = out.replace(
-    searchStateMatch[1],
-    () => `${searchStateMatch[1]},[__t3SbFilter,__t3SetSbFilter]=(0,${reactNs}.useState)("all")`,
-  );
-
-  // 2. Apply Live / Groups filter AND 4-tier Project Focus hierarchy inside the un-memoized Qo thread list builder
+  // 1. Build 4-tier Project Focus hierarchy inside the un-memoized Qo thread list builder
   const isLiveExpr = `(__th=>Boolean(__th&&(${workingFn}(__th)||${statusFn}([__th])==="attention"||${statusFn}([__th])==="working")))`;
-  const filterReturnBlock =
+  const pinSvgExpr = `(0,${jsxNs}.jsxs)("svg",{className:"t3-sb-shelf-pin",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M12 17v5"}),(0,${jsxNs}.jsx)("path",{d:"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"})]})`;
+  const hierarchyReturnBlock =
     `const __t3Zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;` +
-    `if(__t3SbFilter==="live"){` +
-    `const __seen=new Set(),__liveEls=[];` +
-    `for(const __th of [...${pinnedVar},...${workingVar},...${activeVar}]){` +
-    `if(!__th)continue;const __k=${keyFn}(__th);if(__seen.has(__k))continue;__seen.add(__k);` +
-    `if(${isLiveExpr}(__th))__liveEls.push(${rowRenderFn}(__th,${sectionByKeyVar}.get(__k)||"active","folder:live"));` +
-    `}` +
-    `if(__liveEls.length===0)return[(0,${jsxNs}.jsx)("li",{className:"t3-sb-empty list-none","data-quota-ui-managed":"true",children:__t3Zh?"当前没有运行中或待确认的任务":"No running or needs-input threads"},"t3-sb-empty-live")];` +
-    `return __liveEls;` +
-    `}` +
-    `if(__t3SbFilter==="groups"){` +
-    `const __grpEls=${outArrVar}.filter(__el=>Boolean(__el&&(__el.props?.outline?.group||__el.props?.thread?.group)));` +
-    `if(__grpEls.length===0)return[(0,${jsxNs}.jsx)("li",{className:"t3-sb-empty list-none","data-quota-ui-managed":"true",children:__t3Zh?"暂无会话分组 · 右键会话可创建分组":"No thread groups yet · right-click a thread to group"},"t3-sb-empty-grp")];` +
-    `return __grpEls;` +
-    `}` +
     `if(${foldersVar}!==null){` +
     `const __res=[];` +
     `const __draftEl=${outArrVar}.find(__el=>__el&&__el.key==="draft-sessions");` +
@@ -4074,14 +4055,18 @@ export function patchSidebarFocusBundle(src) {
     `}` +
     `if(__shelfThreads.length>0){` +
     `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-shelf list-none","data-quota-ui-managed":"true",children:[` +
-    `(0,${jsxNs}.jsxs)("div",{className:"t3-sb-shelf-head",children:[(0,${jsxNs}.jsx)("span",{className:"t3-sb-shelf-pin","aria-hidden":!0,children:"📌"}),(0,${jsxNs}.jsx)("span",{children:__t3Zh?"置顶与进行中":"Pinned & Active"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__shelfThreads.length})]}),` +
+    `(0,${jsxNs}.jsxs)("div",{className:"t3-sb-shelf-head",children:[${pinSvgExpr},(0,${jsxNs}.jsx)("span",{children:__t3Zh?"置顶与进行中":"Pinned & Active"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__shelfThreads.length})]}),` +
     `(0,${jsxNs}.jsx)("ul",{className:"t3-sb-shelf-list",children:__shelfThreads.map(__th=>${rowRenderFn}(__th,${sectionByKeyVar}.get(${keyFn}(__th))||"active","folder:shelf"))})` +
     `]},"t3-sb-shelf"));` +
     `}` +
     `const __scratchPks=new Set(${foldersVar}.filter(__f=>__f.group?.isScratch).map(__f=>__f.group.projectKey));` +
     `const __realFolders=${foldersVar}.filter(__f=>!__f.group?.isScratch);` +
     `if(__realFolders.length>0){` +
-    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"我的项目":"Projects"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__realFolders.length})]},"t3-sb-sec-projects"));` +
+    `const __allCol=__realFolders.every(__f=>__f.collapsed);` +
+    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:[` +
+    `(0,${jsxNs}.jsxs)("span",{className:"t3-sb-sec-l",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"我的项目":"Projects"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__realFolders.length})]}),` +
+    `(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-sb-fold-btn",onClick:()=>{const __next=!__allCol;for(const __f of __realFolders){if(__f.collapsed!==__next)${toggleFolderFn}(__f.group)}},children:__t3Zh?(__allCol?"全部展开":"全部收起"):(__allCol?"Expand all":"Collapse all")})` +
+    `]},"t3-sb-sec-projects"));` +
     `for(const __el of ${outArrVar}){` +
     `if(!__el)continue;const __k=String(__el.key||"");` +
     `if(__k.startsWith("project-folder:")){const __pk=__k.slice(15);if(!__scratchPks.has(__pk))__res.push(__el);continue;}` +
@@ -4092,7 +4077,7 @@ export function patchSidebarFocusBundle(src) {
     `}` +
     `const __grpEls=${outArrVar}.filter(__el=>Boolean(__el&&(__el.props?.outline?.group||__el.props?.thread?.group)));` +
     `if(__grpEls.length>0){` +
-    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"会话分组":"Thread Groups"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:${groupOutlinesVar}.size})]},"t3-sb-sec-groups"));` +
+    `__res.push((0,${jsxNs}.jsx)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:(0,${jsxNs}.jsxs)("span",{className:"t3-sb-sec-l",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"会话分组":"Thread Groups"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:${groupOutlinesVar}.size})]})},"t3-sb-sec-groups"));` +
     `__res.push((0,${jsxNs}.jsx)("li",{className:"t3-sb-grp-card list-none","data-quota-ui-managed":"true",children:(0,${jsxNs}.jsx)("ul",{className:"flex flex-col gap-px",children:__grpEls})},"t3-sb-grp-card"));` +
     `}` +
     `const __soloSeen=new Set(),__soloThreads=[];` +
@@ -4104,7 +4089,7 @@ export function patchSidebarFocusBundle(src) {
     `}` +
     `if(__soloThreads.length>0){` +
     `__res.push((0,${jsxNs}.jsx)("li",{className:"t3-sb-sep list-none","aria-hidden":!0},"t3-sb-solo-sep"));` +
-    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"独立对话":"Standalone"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__soloThreads.length})]},"t3-sb-sec-solo"));` +
+    `__res.push((0,${jsxNs}.jsx)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:(0,${jsxNs}.jsxs)("span",{className:"t3-sb-sec-l",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"独立对话":"Standalone"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__soloThreads.length})]})},"t3-sb-sec-solo"));` +
     `for(const __th of __soloThreads)__res.push(${rowRenderFn}(__th,"active","folder:solo"));` +
     `}` +
     `for(const __el of ${outArrVar}){` +
@@ -4114,54 +4099,31 @@ export function patchSidebarFocusBundle(src) {
     `return __res;` +
     `}` +
     `return ${outArrVar}})(),`;
-  out = out.replace(loopFull, () => `${loopPrefix}${filterReturnBlock}`);
+  out = out.replace(loopFull, () => `${loopPrefix}${hierarchyReturnBlock}`);
 
-  // 3. Mount compact Glass Focus Toolbar directly under the search row inside fixedHeader
-  const liveCountExpr = `(()=>{const __s=new Set();let __c=0;for(const __th of [...${pinnedVar},...${workingVar},...${activeVar}]){if(!__th)continue;const __k=${keyFn}(__th);if(__s.has(__k))continue;__s.add(__k);if(${isLiveExpr}(__th))__c+=1}return __c})()`;
-  const totalCountExpr = `(${pinnedVar}.length+${workingVar}.length+${activeVar}.length)`;
-  const realFoldersExpr = `(${foldersVar}?${foldersVar}.filter(__f=>!__f.group?.isScratch):[])`;
+  // 2. Mount compact inline view switcher on the exact same row as the search bar inside fixedHeader
   const focusBarJsx =
     `(0,${jsxNs}.jsx)(__T3SidebarFocusBar,{` +
     `isProjectFocus:Boolean(${boringVar}),` +
-    `filter:${isSearchingVar}?"all":__t3SbFilter,` +
-    `onFilter:__t3SetSbFilter,` +
-    `totalCount:${totalCountExpr},` +
-    `liveCount:${liveCountExpr},` +
-    `groupCount:${groupOutlinesVar}.size,` +
-    `hasFolders:Boolean(${realFoldersExpr}.length>0),` +
-    `allCollapsed:Boolean(${realFoldersExpr}.length>0&&${realFoldersExpr}.every(__f=>__f.collapsed)),` +
-    `onToggleAllFolders:()=>{const __rf=${realFoldersExpr};if(!__rf.length)return;const __col=!__rf.every(__f=>__f.collapsed);for(const __f of __rf){if(__f.collapsed!==__col)${toggleFolderFn}(__f.group)}},` +
     `onToggleView:__next=>{if(typeof globalThis.__t3NativeUpdateSettings==="function")globalThis.__t3NativeUpdateSettings({boringSidebarEnabled:Boolean(__next)})}` +
     `})`;
 
   out = out.replace(
     fixedHdrFull,
-    () => `fixedHeader:(0,${jsxNs}.jsxs)(${hdrWrapComp},{className:"z-[1]",children:[${searchBarJsx},${focusBarJsx}]})`,
+    () => `fixedHeader:(0,${jsxNs}.jsxs)(${hdrWrapComp},{className:"z-[1] t3-sb-hdr-row",children:[${searchBarJsx},${focusBarJsx}]})`,
   );
 
-  // 4. Append lightweight bilingual __T3SidebarFocusBar component (one-time Project Focus seed + zero idle timers)
+  // 3. Append lightweight bilingual __T3SidebarFocusBar component (single frameless ghost toggle + one-time Project Focus seed)
   const focusComp = `
-function __T3SidebarFocusBar({isProjectFocus,filter,onFilter,totalCount,liveCount,groupCount,hasFolders,allCollapsed,onToggleAllFolders,onToggleView}){
+function __T3SidebarFocusBar({isProjectFocus,onToggleView}){
   const[,setTick]=(0,${reactNs}.useState)(0);
   (0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);
   (0,${reactNs}.useEffect)(()=>{try{const k="t3code:glass-sidebar-focus-seeded-v1";if(!window.localStorage.getItem(k)){window.localStorage.setItem(k,"1");if(!isProjectFocus&&typeof onToggleView==="function")onToggleView(!0)}}catch{}},[]);
   const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;
-  const treeSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.85",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M3 3v18h18"}),(0,${jsxNs}.jsx)("path",{d:"M7 10h6"}),(0,${jsxNs}.jsx)("path",{d:"M7 16h10"})]});
-  const streamSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.85",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("circle",{cx:"12",cy:"12",r:"9"}),(0,${jsxNs}.jsx)("path",{d:"M12 7v5l3 2"})]});
-  return(0,${jsxNs}.jsxs)("div",{className:"t3-sb-focus-bar","data-t3-sidebar-focus-bar":"true","data-t3-sidebar-mode":isProjectFocus?"project":"stream","data-quota-ui-managed":"true",children:[
-    (0,${jsxNs}.jsxs)("div",{className:"t3-sb-chips",role:"group","aria-label":zh?"会话筛选":"Thread filter",children:[
-      (0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-sb-chip","aria-pressed":filter==="all",onClick:()=>onFilter("all"),children:[zh?"全部":"All",(0,${jsxNs}.jsx)("span",{className:"t3-sb-cnt",children:totalCount})]}),
-      (0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-sb-chip","aria-pressed":filter==="live",onClick:()=>onFilter(filter==="live"?"all":"live"),title:zh?"只看运行中与待确认的对话":"Show running & needs-input threads",children:[(0,${jsxNs}.jsx)("span",{className:"t3-sb-dot","data-t3-working":liveCount>0?"true":"false","aria-hidden":!0}),zh?"进行中":"Live",(0,${jsxNs}.jsx)("span",{className:"t3-sb-cnt",children:liveCount})]}),
-      (groupCount>0||filter==="groups")?(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-sb-chip","aria-pressed":filter==="groups",onClick:()=>onFilter(filter==="groups"?"all":"groups"),title:zh?"只看跨项目会话分组":"Show thread groups",children:[zh?"分组":"Groups",(0,${jsxNs}.jsx)("span",{className:"t3-sb-cnt",children:groupCount})]}):null
-    ]}),
-    (0,${jsxNs}.jsxs)("div",{className:"t3-sb-right",children:[
-      (isProjectFocus&&hasFolders&&filter==="all")?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-sb-fold-btn",onClick:onToggleAllFolders,title:zh?(allCollapsed?"展开所有项目":"收起所有项目"):(allCollapsed?"Expand all projects":"Collapse all projects"),children:zh?(allCollapsed?"展开":"收起"):(allCollapsed?"Expand":"Fold")}):null,
-      (0,${jsxNs}.jsxs)("div",{className:"t3-sb-view-seg",role:"group","aria-label":zh?"侧栏视图":"Sidebar layout",children:[
-        (0,${jsxNs}.jsx)("button",{type:"button","aria-pressed":isProjectFocus,title:zh?"项目聚焦视图（按项目分组）":"Project Focus View",onClick:()=>!isProjectFocus&&onToggleView(!0),children:treeSvg}),
-        (0,${jsxNs}.jsx)("button",{type:"button","aria-pressed":!isProjectFocus,title:zh?"时间流视图（按最近活动）":"Recent Stream View",onClick:()=>isProjectFocus&&onToggleView(!1),children:streamSvg})
-      ]})
-    ]})
-  ]})
+  const treeSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.8",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M3 3v18h18"}),(0,${jsxNs}.jsx)("path",{d:"M7 10h6"}),(0,${jsxNs}.jsx)("path",{d:"M7 16h10"})]});
+  const streamSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.8",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("circle",{cx:"12",cy:"12",r:"9"}),(0,${jsxNs}.jsx)("path",{d:"M12 7v5l3 2"})]});
+  const label=isProjectFocus?(zh?"切换到时间流视图":"Switch to Recent Stream View"):(zh?"切换到项目聚焦视图":"Switch to Project Focus View");
+  return(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-sb-view-btn","data-t3-sidebar-focus-bar":"true","data-t3-sidebar-mode":isProjectFocus?"project":"stream","data-quota-ui-managed":"true",title:label,"aria-label":label,onClick:()=>onToggleView(!isProjectFocus),children:isProjectFocus?streamSvg:treeSvg})
 }
 `;
   out += focusComp;
@@ -6085,7 +6047,10 @@ async function main() {
       updated.includes("fixedHeader:")
     ) {
       updated = patchSidebarFocusBundle(updated);
-      featureHits.sidebarFocus = updated.includes("__T3SidebarFocusBar") && updated.includes("__t3SbFilter");
+      featureHits.sidebarFocus =
+        updated.includes("__T3SidebarFocusBar") &&
+        updated.includes("t3-sb-hdr-row") &&
+        updated.includes("t3-sb-shelf");
     }
 
     if (
