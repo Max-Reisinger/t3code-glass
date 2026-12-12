@@ -89,6 +89,7 @@ test("syntax check: all .mjs files pass node --check and all .sh files pass bash
     "scripts/apply-source-patches.mjs",
     "tests/gemini-sidebar.test.mjs",
     "tests/invariants.test.mjs",
+    "tests/update.test.mjs",
   ];
   for (const rel of mjsFiles) {
     execFileSync(process.execPath, ["--check", path.join(ROOT, rel)], { stdio: "pipe" });
@@ -104,6 +105,7 @@ test("zero external runtime dependencies: .mjs files only import node:* or local
     "scripts/apply-source-patches.mjs",
     "tests/gemini-sidebar.test.mjs",
     "tests/invariants.test.mjs",
+    "tests/update.test.mjs",
   ];
   const importRe = /^\s*import\s+(?:[\s\S]*?\s+from\s+)?["']([^"']+)["']/gm;
   for (const rel of mjsFiles) {
@@ -331,6 +333,7 @@ test("README.md stays synchronized with code: no removed Compact claims, matchin
     "v9-stardust.css",
     "gemini-sidebar.test.mjs",
     "invariants.test.mjs",
+    "update.test.mjs",
   ]) {
     assert.ok(readme.includes(requiredRef), `README.md directory tree is missing ${requiredRef}`);
   }

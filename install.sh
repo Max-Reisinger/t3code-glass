@@ -14,6 +14,7 @@
 # Options:
 #   --lang zh|en     UI language mode (default: zh)
 #   --app <path>     Explicit path to T3 Code .app bundle
+#   --update         Upgrade the official stable app and reapply Glass
 #   --build-full     Clone MIT telemetry fork & build full standalone t3 (Beta).app from source
 #   --relaunch       Quit and relaunch T3 Code automatically after patching
 # ==============================================================================
@@ -32,6 +33,7 @@ BACKUP_ROOT="${REAL_HOME}/.t3/quota-ui-backups"
 LANG_MODE="zh"
 TARGET_APP=""
 BUILD_FULL="0"
+UPDATE="0"
 AUTO_RELAUNCH="0"
 
 while [[ $# -gt 0 ]]; do
@@ -52,6 +54,10 @@ while [[ $# -gt 0 ]]; do
       TARGET_APP="${1#*=}"
       shift
       ;;
+    --update)
+      UPDATE="1"
+      shift
+      ;;
     --build-full|--full)
       BUILD_FULL="1"
       shift
@@ -70,6 +76,7 @@ Usage:
 Options:
   --lang zh|en     Choose Chinese (zh, default) or English (en) UI labels
   --app <path>     Target a specific .app (e.g. "/Applications/T3 Code.app")
+  --update         Upgrade the official stable app and reapply Glass
   --build-full     Build full Telemetry UI Edition (t3 (Beta).app) from source
   --relaunch       Automatically restart the app after installation
 EOF
@@ -82,6 +89,11 @@ EOF
   esac
 done
 
+if [[ "${UPDATE}" == 1 && "${BUILD_FULL}" == 1 ]]; then
+  echo "Error: --update cannot be combined with --build-full." >&2
+  exit 1
+fi
+
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "Error: install.sh currently targets macOS (.app bundles)." >&2
   exit 1
@@ -90,12 +102,22 @@ fi
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/t3code-quota-ui.XXXXXX")"
 SWAP_NEW=""
 SWAP_OLD=""
+BACKUP_SWAP=""
 cleanup() {
+  if [[ -n "${SWAP_OLD}" && -d "${SWAP_OLD}" && -n "${SWAP_NEW}" && ! -e "${SWAP_NEW}" && -e "${TARGET_APP}" ]]; then
+    mv "${TARGET_APP}" "${SWAP_NEW}" || echo "Error: Previous app preserved at ${SWAP_OLD}." >&2
+  fi
   if [[ -n "${SWAP_NEW}" && -e "${SWAP_NEW}" ]]; then
     rm -rf "${SWAP_NEW}" 2>/dev/null || true
   fi
   if [[ -n "${SWAP_OLD}" && -e "${SWAP_OLD}" && -n "${TARGET_APP:-}" && ! -e "${TARGET_APP}" ]]; then
-    mv "${SWAP_OLD}" "${TARGET_APP}" 2>/dev/null || true
+    mv "${SWAP_OLD}" "${TARGET_APP}" || echo "Error: Previous app preserved at ${SWAP_OLD}." >&2
+  fi
+  if [[ -n "${BACKUP_SWAP}" && -d "${BACKUP_SWAP}" ]]; then
+    if [[ -d "${BACKUP_SWAP}/previous" && ! -e "${BACKUP_DIR}" ]]; then
+      mv "${BACKUP_SWAP}/previous" "${BACKUP_DIR}" || return 1
+    fi
+    rm -rf "${BACKUP_SWAP}"
   fi
   rm -rf "${WORK_TMP}" 2>/dev/null || true
 }
@@ -158,11 +180,104 @@ resolve_script() {
   curl -fsSL "${CURL_RETRY_ARGS[@]}" "${REPO_RAW_BASE}/scripts/${name}" -o "${dest}"
   verify_remote_sha256 "scripts/${name}" "${dest}"
   if [[ "${name}" == "patch-asar.mjs" ]]; then
+    if [[ -z "${BASH_SOURCE[0]:-}" || ! -f "${BASH_SOURCE[0]}" ]]; then
+      curl -fsSL "${CURL_RETRY_ARGS[@]}" "${REPO_RAW_BASE}/install.sh" -o "${WORK_TMP}/install.sh"
+      T3_QUOTA_UI_REQUIRE_CHECKSUM=1 verify_remote_sha256 "install.sh" "${WORK_TMP}/install.sh"
+    fi
     mkdir -p "${WORK_TMP}/stardust"
     curl -fsSL "${CURL_RETRY_ARGS[@]}" "${REPO_RAW_BASE}/scripts/stardust/v9-stardust.css" -o "${WORK_TMP}/stardust/v9-stardust.css"
     verify_remote_sha256 "scripts/stardust/v9-stardust.css" "${WORK_TMP}/stardust/v9-stardust.css"
   fi
   printf '%s\n' "${dest}"
+}
+
+prepare_official_update() {
+  local releases="https://github.com/pingdotgg/t3code/releases"
+  local manifest="${WORK_TMP}/latest-mac.yml" version arch file expected cached
+  local archive="${WORK_TMP}/update.zip" unpack="${WORK_TMP}/official"
+  if [[ "$(plutil -extract CFBundleIdentifier raw -o - "${PLIST_PATH}")" != com.t3tools.t3code ||
+        ! "${APP_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Error: --update requires the stable T3 Code app." >&2
+    exit 1
+  fi
+  local expected_version="${T3_GLASS_EXPECTED_VERSION:-}"
+  local feed="latest/download"
+  if [[ -n "${expected_version}" ]]; then
+    [[ "${expected_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+    feed="download/v${expected_version}"
+  fi
+  echo "==> Checking the official T3 Code macOS release..."
+  curl -fsSL --proto '=https' "${CURL_RETRY_ARGS[@]}" "${releases}/${feed}/latest-mac.yml" -o "${manifest}"
+  version="$(awk '/^version: / {print $2; exit}' "${manifest}" | tr -d "'\"")"
+  if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Error: Invalid release version." >&2
+    exit 1
+  fi
+  if [[ -n "${expected_version}" && "${version}" != "${expected_version}" ]]; then
+    echo "Error: Desktop requested ${expected_version}, received ${version}." >&2
+    exit 1
+  fi
+  if ! awk -v old="${APP_VERSION}" -v new="${version}" 'BEGIN {
+    split(old, a, /[.]/); split(new, b, /[.]/)
+    for (i=1; i<=3; i++) if (a[i]+0 != b[i]+0) exit (b[i]+0 > a[i]+0 ? 0 : 1)
+    exit 1
+  }'; then
+    if [[ -n "${expected_version}" ]]; then
+      echo "Error: Desktop update must be newer than ${APP_VERSION}." >&2
+      exit 1
+    fi
+    echo "==> No update needed (installed ${APP_VERSION}, latest ${version})."
+    exit 0
+  fi
+  case "$(uname -m)" in
+    arm64) arch=arm64 ;;
+    x86_64)
+      arch=x64
+      if [[ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" == 1 ]]; then
+        arch=arm64
+      fi
+      ;;
+    *) echo "Error: Unsupported Mac architecture." >&2; exit 1 ;;
+  esac
+  file="T3-Code-${version}-${arch}.zip"
+  expected="$(awk -v file="${file}" '
+    $1 == "-" { selected = ($2 == "url:" && $3 == file) }
+    selected && $1 == "sha512:" { print $2; exit }
+  ' "${manifest}")"
+  if [[ ! "${expected}" =~ ^[A-Za-z0-9+/]{86}==$ ]]; then
+    echo "Error: Missing official SHA-512 for ${file}." >&2
+    exit 1
+  fi
+  cached="${REAL_HOME}/Library/Caches/t3code-updater/pending/${file}"
+  if [[ -f "${cached}" ]] && cp "${cached}" "${archive}" &&
+     [[ "$(openssl dgst -sha512 -binary "${archive}" | openssl base64 -A)" == "${expected}" ]]; then
+    echo "==> Using verified cached ${file}."
+  else
+    echo "==> Downloading ${file}..."
+    curl -fSL --proto '=https' --retry 3 --connect-timeout 15 --max-time 3600 "${releases}/download/v${version}/${file}" -o "${archive}"
+    if [[ "$(openssl dgst -sha512 -binary "${archive}" | openssl base64 -A)" != "${expected}" ]]; then
+      echo "Error: SHA-512 mismatch for ${file}." >&2
+      exit 1
+    fi
+  fi
+
+  ditto -x -k "${archive}" "${unpack}"
+  local bundles=("${unpack}"/*.app)
+  if [[ ${#bundles[@]} != 1 || ! -d "${bundles[0]}" || -L "${bundles[0]}" ]]; then
+    echo "Error: Expected one application in the official archive." >&2
+    exit 1
+  fi
+  SOURCE_APP="${bundles[0]}"
+  # Check the original Developer ID before modifying anything or running bundled Electron.
+  codesign --verify --deep --strict -R='identifier "com.t3tools.t3code" and anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "ARK85ZXQ4Z"' "${SOURCE_APP}"
+  PLIST_PATH="${SOURCE_APP}/Contents/Info.plist"
+  ASAR_PATH="${SOURCE_APP}/Contents/Resources/app.asar"
+  if [[ "$(plutil -extract CFBundleShortVersionString raw -o - "${PLIST_PATH}")" != "${version}" || ! -s "${ASAR_PATH}" ]]; then
+    echo "Error: Official bundle does not match release ${version}." >&2
+    exit 1
+  fi
+  echo "==> Verified T3 Tools signature. Updating ${APP_VERSION} -> ${version}."
+  APP_VERSION="${version}"
 }
 
 fix_antigravity_install_metadata() {
@@ -232,6 +347,9 @@ if [[ -z "${TARGET_APP}" ]]; then
     "${HOME}/Applications/T3 Code (Nightly).app"
   )
   for candidate in "${CANDIDATES[@]}"; do
+    if [[ "${UPDATE}" == 1 && ( "${candidate}" == */"t3 (Beta).app" || "${candidate}" == *"(Nightly).app" ) ]]; then
+      continue
+    fi
     if [[ -d "${candidate}" ]]; then
       TARGET_APP="${candidate}"
       break
@@ -259,7 +377,11 @@ fi
 
 APP_BASENAME="$(basename "${TARGET_APP}" .app)"
 SAFE_ID="$(printf '%s' "${APP_BASENAME}" | tr ' ()/' '____')"
-APP_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "${PLIST_PATH}" 2>/dev/null || echo "unknown")"
+APP_VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "${PLIST_PATH}" 2>/dev/null || echo "unknown")"
+SOURCE_APP="${TARGET_APP}"
+if [[ "${UPDATE}" == 1 ]]; then
+  prepare_official_update
+fi
 BACKUP_DIR="${BACKUP_ROOT}/${SAFE_ID}"
 mkdir -p "${BACKUP_DIR}"
 
@@ -281,7 +403,15 @@ fi
 # Download & verify patcher assets BEFORE touching any app bundle
 PATCHER_MJS="$(resolve_script "patch-asar.mjs")"
 
-if [[ ! -f "${BACKUP_DIR}/app.asar.orig" || "${SAVED_VERSION}" != "${APP_VERSION}" ]]; then
+if [[ "${UPDATE}" == 1 ]]; then
+  # Publish the new snapshot only after the new app passes final verification.
+  BACKUP_SWAP="$(mktemp -d "${BACKUP_ROOT}/.update.XXXXXX")"
+  mkdir "${BACKUP_SWAP}/next"
+  cp "${ASAR_PATH}" "${BACKUP_SWAP}/next/app.asar.orig"
+  cp "${PLIST_PATH}" "${BACKUP_SWAP}/next/Info.plist.orig"
+  printf '%s\n' "${APP_VERSION}" > "${BACKUP_SWAP}/next/version.txt"
+  printf '%s\n' "${TARGET_APP}" > "${BACKUP_SWAP}/next/target-app.txt"
+elif [[ ! -f "${BACKUP_DIR}/app.asar.orig" || "${SAVED_VERSION}" != "${APP_VERSION}" ]]; then
   if [[ -f "${ASAR_PATH}" ]] && ! grep -q "T3_QUOTA_UI_START" "${ASAR_PATH}" 2>/dev/null; then
     echo "==> Backing up original ${APP_BASENAME} (${APP_VERSION}) to ${BACKUP_DIR}..."
     cp -f "${ASAR_PATH}" "${BACKUP_DIR}/app.asar.orig"
@@ -299,25 +429,31 @@ fi
 STAGE_APP="${WORK_TMP}/stage/${APP_BASENAME}.app"
 mkdir -p "${WORK_TMP}/stage"
 echo "==> Creating writable staging copy of ${APP_BASENAME}.app..."
-ditto "${TARGET_APP}" "${STAGE_APP}"
+ditto "${SOURCE_APP}" "${STAGE_APP}"
 chmod -R u+w "${STAGE_APP}" 2>/dev/null || true
 xattr -cr "${STAGE_APP}" 2>/dev/null || true
 
-if [[ -f "${BACKUP_DIR}/app.asar.orig" && -f "${BACKUP_DIR}/Info.plist.orig" && ( ! -f "${STAGE_APP}/Contents/Resources/app.asar" || "${SAVED_VERSION}" == "${APP_VERSION}" ) ]]; then
+if [[ "${UPDATE}" == 0 && -f "${BACKUP_DIR}/app.asar.orig" && -f "${BACKUP_DIR}/Info.plist.orig" && ( ! -f "${STAGE_APP}/Contents/Resources/app.asar" || "${SAVED_VERSION}" == "${APP_VERSION}" ) ]]; then
   echo "==> Restoring clean base (${APP_VERSION}) into staging copy..."
   cp -f "${BACKUP_DIR}/app.asar.orig" "${STAGE_APP}/Contents/Resources/app.asar"
   cp -f "${BACKUP_DIR}/Info.plist.orig" "${STAGE_APP}/Contents/Info.plist"
 fi
 
-# Resolve JS runtime: system node (>=18) or bundled Electron binary inside staging copy
+PATCH_ARGS=("${PATCHER_MJS}" --app "${STAGE_APP}" --lang "${LANG_MODE}")
+if [[ "${UPDATE}" == 1 ]]; then
+  PATCH_ARGS+=(--require-core)
+fi
+
+# Resolve JS runtime: system node (>=18) or bundled Electron binary from the source app
 if command -v node >/dev/null 2>&1; then
   echo "==> Applying Quota UI patch to staging copy using Node ($(node -v))..."
-  node "${PATCHER_MJS}" --app "${STAGE_APP}" --lang "${LANG_MODE}"
+  node "${PATCH_ARGS[@]}"
 else
-  EXEC_NAME="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${STAGE_APP}/Contents/Info.plist")"
-  ELECTRON_BIN="${STAGE_APP}/Contents/MacOS/${EXEC_NAME}"
+  # Running the staging bundle can make macOS protect it from subsequent writes.
+  EXEC_NAME="$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "${SOURCE_APP}/Contents/Info.plist")"
+  ELECTRON_BIN="${SOURCE_APP}/Contents/MacOS/${EXEC_NAME}"
   echo "==> Applying Quota UI patch to staging copy using bundled Electron runtime..."
-  ELECTRON_RUN_AS_NODE=1 "${ELECTRON_BIN}" "${PATCHER_MJS}" --app "${STAGE_APP}" --lang "${LANG_MODE}"
+  ELECTRON_RUN_AS_NODE=1 ELECTRON_NO_ASAR=1 "${ELECTRON_BIN}" "${PATCH_ARGS[@]}"
 fi
 
 if [[ ! -s "${STAGE_APP}/Contents/Resources/app.asar" ]]; then
@@ -329,6 +465,17 @@ fi
 if [[ -d "${STAGE_APP}/Contents/Resources/server-compile-cache" ]]; then
   rm -rf "${STAGE_APP}/Contents/Resources/server-compile-cache/"* 2>/dev/null || true
 fi
+
+# Ship the same installer and patch assets for the next in-app update, independent of the checkout.
+UPDATER_DIR="${STAGE_APP}/Contents/Resources/t3-glass"
+INSTALLER_SH="${BASH_SOURCE[0]:-}"
+if [[ ! -f "${INSTALLER_SH}" ]]; then
+  INSTALLER_SH="${WORK_TMP}/install.sh"
+fi
+mkdir -p "${UPDATER_DIR}/scripts/stardust"
+cp -f "${INSTALLER_SH}" "${UPDATER_DIR}/install.sh"
+cp -f "${PATCHER_MJS}" "${UPDATER_DIR}/scripts/patch-asar.mjs"
+cp -f "$(dirname "${PATCHER_MJS}")/stardust/v9-stardust.css" "${UPDATER_DIR}/scripts/stardust/"
 
 # Re-sign and strictly verify staging copy BEFORE touching the original app
 xattr -cr "${STAGE_APP}" 2>/dev/null || true
@@ -369,18 +516,22 @@ if ! mv "${TARGET_APP}" "${SWAP_OLD}"; then
 fi
 
 if ! mv "${SWAP_NEW}" "${TARGET_APP}"; then
-  mv "${SWAP_OLD}" "${TARGET_APP}" 2>/dev/null || true
-  rm -rf "${SWAP_NEW}" 2>/dev/null || true
-  SWAP_NEW=""
-  SWAP_OLD=""
-  echo "Error: Failed to move verified bundle into place; original app was restored." >&2
+  echo "Error: Failed to move verified bundle into place. Restoring original app." >&2
   exit 1
 fi
 
+# Keep the previous bundle available to the EXIT trap until both checks and backup publication succeed.
+codesign --verify --deep --strict "${TARGET_APP}"
+if [[ "${UPDATE}" == 1 ]]; then
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != root ]]; then
+    chown -R "${SUDO_USER}" "${BACKUP_SWAP}/next"
+  fi
+  mv "${BACKUP_DIR}" "${BACKUP_SWAP}/previous"
+  mv "${BACKUP_SWAP}/next" "${BACKUP_DIR}"
+fi
 SWAP_NEW=""
 rm -rf "${SWAP_OLD}" 2>/dev/null || true
 SWAP_OLD=""
-codesign --verify --deep --strict "${TARGET_APP}"
 
 # Ensure Antigravity release metadata compatibility across T3 builds
 fix_antigravity_install_metadata
@@ -395,7 +546,7 @@ fi
 cat <<EOF
 
 ====================================================================
-  ✅ T3 Code Glass v1.4.9 (0.1.13+ Liquid Glass & Quota UI) Installed!
+  ✅ T3 Code Glass v1.5.0 (0.1.13+ Liquid Glass & Quota UI) Installed!
 ====================================================================
   • Patched App : ${TARGET_APP}
   • Default UI  : ${LANG_MODE} (Switchable live via [中 / EN] in Usage)

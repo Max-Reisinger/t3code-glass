@@ -9,13 +9,13 @@
 
 *4-surface Liquid Glass UI & multi-provider live quota enhancement for macOS T3 Code (`0.1.13+`) — refractive model picker, floating glass sidebars & sculpted lens composer, alongside Gemini/Codex live quotas, context breakdown, `¥ CNY / $ USD` & `中 / EN` switching, zero-dependency install, and instant rollback.*
 
-[![Version: v1.4.9](https://img.shields.io/badge/Version-v1.4.9-f43f5e.svg)](https://github.com/Max-Reisinger/t3code-glass)
+[![Version: v1.5.0](https://img.shields.io/badge/Version-v1.5.0-f43f5e.svg)](https://github.com/Max-Reisinger/t3code-glass)
 [![T3 Code: 0.1.13+](https://img.shields.io/badge/T3%20Code-0.1.13%2B-6366f1.svg)](https://github.com/pingdotgg/t3code)
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon%20%26%20Intel)-38bdf8.svg)](#一键安装--quick-install)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10b981.svg)](LICENSE)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-Zero%20(Bundled%20Runtime)-f59e0b.svg)](#一键安装--quick-install)
 
-[**一键安装**](#一键安装--quick-install) · [**v1.4.9 亮点**](#v149-核心特性与更新亮点) · [**界面预览**](#界面预览--visual-preview) · [**功能对比**](#核心亮点对比) · [**English Guide**](#english-documentation) · [**常见问题**](#常见问题--faq)
+[**一键安装**](#一键安装--quick-install) · [**v1.5.0 亮点**](#v150-核心特性与更新亮点) · [**界面预览**](#界面预览--visual-preview) · [**功能对比**](#核心亮点对比) · [**English Guide**](#english-documentation) · [**常见问题**](#常见问题--faq)
 
 </div>
 
@@ -47,9 +47,23 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/ins
 curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/install.sh | T3_QUOTA_UI_REQUIRE_CHECKSUM=1 bash
 ```
 
+### 升级 T3 Code 并保留 Glass
+
+macOS 上使用官方稳定版更新源时，重启加载新版 Glass 后可直接点击 T3 Code 的更新按钮。T3 Code 负责检查和下载，安装时调用应用内随附的 Glass 脚本。脚本会按界面选定的版本验证官方包，重新应用补丁并在成功后重启。Nightly 和自定义更新源沿用原生流程。
+
+如果新版本与内置补丁不兼容，请等 Glass 适配后，在更新过的本地仓库目录运行以下命令。
+
+```bash
+./install.sh --update --relaunch
+```
+
+脚本读取官方稳定版清单，优先复用通过 SHA-512 校验的本机缓存，缺失或损坏时重新下载。它会验证 T3 Tools 开发者签名、应用标识和版本，在临时副本上打补丁并验证，再替换应用并保存新版的原始文件。核心补丁不兼容时会停止安装。已是最新版本时不做改动。
+
+省略 `--relaunch` 可保留当前会话，完全退出并重新打开 T3 Code 后新版生效。仅需重装同版本补丁时，请使用普通安装命令。
+
 ### 一键卸载与无损回滚 / One-Command Rollback
 
-随时执行以下命令即可 **1 秒字节级还原**回修改前的官方原版：
+以下命令会恢复当前版本备份的 `app.asar` 和 `Info.plist`。应用仍使用本地签名。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uninstall.sh | bash
@@ -57,7 +71,11 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 
 ---
 
-## `v1.4.9` 核心特性与更新亮点
+## `v1.5.0` 核心特性与更新亮点
+
+在 T3 Code `0.1.16` 中，正文和输入框会在两侧栏之间居中，保留原生宽屏和全宽设置。桌面输入框收窄了上下留白，聚焦时边缘高光增强。左侧会话标题更加醒目，选中底色和边框更轻。
+
+配额条标明「已用」或「剩余」。时间指针与 20 格进度条共用一行，悬停可查看平均消耗速度和预计用尽时间。额度偏低时才变为橙色或红色，消耗偏快会单独标注。
 
 ### 1. 全面适配 T3 Code `0.1.13+` & 恢复 Antigravity / Gemini 实时配额
 - **原生恢复实时配额轮询**：针对 `0.1.13` 移除内置 Antigravity 配额轮询的问题，补回后台 60 秒实时轮询与 `runtimeLayer` 快照透传（含退出登录竞态保护），自动兼容 Apple Silicon 与 Intel Mac。
@@ -65,10 +83,11 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 
 ### 2. 多厂商配额同屏展示（不再随模型切换隐藏）
 - **右侧栏 20 格 LED 燃料矩阵**：同时显示所有已连接提供方的配额卡片（如 **Antigravity / Gemini + Claude 模型池** 与 **Codex**），当前会话使用的提供方自动置顶，其余提供方紧随其后；顶部紧邻「上下文缓存拆解 + 会话平均速度（`tok/s`）遥测卡片」。
-- **底部极简遥测状态条**：左侧显示上下文分段进度条与用量占比，右侧横向并排显示所有提供方的腕表圆弧剩余额度；**纯静态展示**，移除多余顶栏胶囊与误触弹窗，视野更干净。
+- **底部极简遥测状态条**：左侧显示上下文分段进度条与用量占比，右侧横向并排显示所有提供方的配额圆环及对应百分比；**纯静态展示**，移除多余顶栏胶囊与误触弹窗，视野更干净。
 - **消息尾部 TTFT / 吞吐徽章**：每条助手回复右下角常驻显示 `TTFT` 与生成速率（`t/s`），鼠标悬浮展示输入/输出 Token、缓存命中率与耗时拆解。
 
 ### 3. 全景「用量与配额」大盘增强
+- **配额显示同步**。在 0.1.16 中切换「Show usage consumed」后，输入框配额环、侧栏 LED 和其他模型配额条会同步显示已用或剩余比例。低配额预警仍按实际剩余量计算。
 - **双列紧凑 `限额 (Limits)` 网格**：纵向高度压缩约 **65%**，多厂商一屏尽览；每个配额窗口附带**实时燃尽速率预测**（安全 / 偏快 / 预计触顶时长）。
 - **同厂商多账号左右分栏 & 物理隔离**：双 Antigravity / 双 Codex 实例各自独立分栏展示，Antigravity 实例级凭证文件隔离，彻底避免双号登录互盖。
 - **`¥ CNY / $ USD` 一键切换 + 悬浮汇率设置**：点击顶部货币切换按钮即可实时换算全页金额与折线图 Y 轴刻度，点击汇率徽章即可弹窗自定义汇率（默认 `7.25`）。
@@ -107,7 +126,7 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 
 ## 核心亮点对比
 
-| 功能模块 | 官方原版 (`0.1.13`) | 本增强版 (`t3code-glass v1.4.9`) |
+| 功能模块 | 官方原版 (`0.1.13`) | 本增强版 (`t3code-glass v1.5.0`) |
 | :--- | :--- | :--- |
 | **多厂商配额同屏** | 仅显示当前会话对应的单个提供方 | **右侧栏 + 底部状态条同时展示所有已连接提供方**（如 Gemini + Codex），当前会话提供方置顶 |
 | **Antigravity / Gemini 配额** | `0.1.13` 移除了原生配额轮询 | **恢复 60 秒实时轮询 + 快照透传**，支持多账号独立文件隔离与退出竞态保护 |
@@ -132,16 +151,17 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 
 ```text
 t3code-glass/
-├── install.sh                       # macOS 一键安装脚本（零依赖 3 秒补丁，支持 --relaunch / --lang / --app）
+├── install.sh                       # macOS 一键安装脚本（零依赖 3 秒补丁，支持 --update / --relaunch / --lang / --app）
 ├── uninstall.sh                     # macOS 一键无损还原脚本（基于 ~/.t3/quota-ui-backups 快照回滚）
 ├── checksums.sha256                 # 远程脚本与静态资源 SHA-256 完整性校验清单
 ├── scripts/
-│   ├── patch-asar.mjs               # 纯 Node 标准库实现的 ASAR 补丁器（适配 T3 Code 0.1.13–0.1.15+）
+│   ├── patch-asar.mjs               # 纯 Node 标准库实现的 ASAR 补丁器（适配 T3 Code 0.1.13–0.1.16+）
 │   ├── apply-source-patches.mjs     # 面向源码编译用户的 TypeScript 源码补丁脚本（--build-full）
 │   └── stardust/
 │       └── v9-stardust.css          # 液态玻璃 UI / 遥测面板 / 模型选择器 / 左右侧栏与输入框样式表
 ├── tests/
 │   ├── gemini-sidebar.test.mjs      # 配额抓取、侧栏分组、平均 tok/s 遥测与防闪烁稳定性单元测试
+│   ├── update.test.mjs              # 升级、签名校验与失败回滚测试
 │   └── invariants.test.mjs          # 语法、SHA-256、Chromium Backdrop Root、零空载动效与文档同步检查
 ├── assets/                          # 矢量界面预览图与图标资源
 └── LICENSE                          # MIT 开源协议与上游版权声明
@@ -151,8 +171,9 @@ t3code-glass/
 
 ## English Documentation
 
-### Highlights (`v1.4.9` for T3 Code `0.1.13+`)
+### Highlights (`v1.5.0` for T3 Code `0.1.13+`)
 
+- **Chat layout in T3 Code `0.1.16`**. Messages and the compact composer share a center line between the sidebars. Wide and full-width modes remain available. Quota bars label used or remaining amounts and flag fast consumption separately from low balances.
 - **Full T3 Code `0.1.13+` Support & Restored Antigravity / Gemini Quota Polling**: Restores live 60s Antigravity/Gemini quota polling and `runtimeLayer` snapshot passthrough (with sign-out race guards and per-instance file isolation), compatible with both Apple Silicon and Intel Macs.
 - **Simultaneous Multi-Provider Quota Display**: Displays all connected providers (e.g., Gemini/Antigravity + Codex) at the same time in both the **right sidebar** (20-cell LED fuel matrix per provider + context breakdown & always-visible session avg `tok/s` telemetry card) and the **bottom composer telemetry strip** (clean, non-intrusive static gauges — no topbar pill clutter or accidental click popovers).
 - **Compact 2-Column `Usage -> Limits` Dashboard**: ~65% shorter vertical layout with side-by-side multi-account split bars, real-time burn-rate forecasts, custom Claude API endpoint visibility, instant `¥ CNY / $ USD` toggle with inline FX rate popover, and live `中 / EN` switching synced with native locale settings.
@@ -170,7 +191,10 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/ins
 # Install and automatically restart T3 Code:
 curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/install.sh | bash -s -- --relaunch
 
-# Restore original unpatched T3 Code anytime:
+# From a local Glass checkout, upgrade stable T3 Code and reapply Glass:
+./install.sh --update --relaunch
+
+# Restore original application resources (the local signature remains):
 curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uninstall.sh | bash
 ```
 
@@ -193,7 +217,7 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 <details>
 <summary><b>Q3：T3 Code 官方客户端自动更新后需要重新安装吗？</b></summary>
 
-是的。官方更新替换 `app.asar` 后，只需重新执行一次一键安装命令（3 秒完成），脚本会自动检测新版本号、刷新备份快照并重新应用补丁。
+通过已适配的稳定版更新按钮或 `./install.sh --update` 升级时会自动重装 Glass。若已通过官方安装包自行升级，请重新运行普通安装命令。
 </details>
 
 <details>

@@ -39,6 +39,7 @@ function parseArgs(argv) {
     app: "",
     lang: "zh",
     dryRun: false,
+    requireCore: false,
     diagnoseAgy: false,
     profile: "",
   };
@@ -54,6 +55,8 @@ function parseArgs(argv) {
       opts.lang = arg.slice("--lang=".length).toLowerCase();
     } else if (arg === "--dry-run") {
       opts.dryRun = true;
+    } else if (arg === "--require-core") {
+      opts.requireCore = true;
     } else if (arg === "--diagnose-agy") {
       opts.diagnoseAgy = true;
     } else if (arg === "--profile" && argv[i + 1]) {
@@ -117,7 +120,7 @@ function listFilesRecursive(node, prefix = "", out = []) {
 
 export function buildInjectedAssets(defaultLang = "zh") {
   const safeDefaultLang = defaultLang === "en" ? "en" : "zh";
-  const cssText = `/* T3 Code Quota UI v1.4.8 — Side-by-Side Accounts, Paired Single-Card Providers & Usage Toolbar */
+  const cssText = `/* T3 Code Quota UI v1.5.0 — Side-by-Side Accounts, Paired Single-Card Providers & Usage Toolbar */
 .t3-quota-sections {
   display: grid !important;
   grid-template-columns: minmax(0, 1fr) !important;
@@ -564,7 +567,9 @@ ${__STARDUST_V9_CSS}
     const resetsAtMs = firstWin?.resetsAt ? Date.parse(firstWin.resetsAt) : NaN;
     const remMs = Number.isFinite(resetsAtMs) ? resetsAtMs - now : NaN;
     const durMs = inferWindowDurationMs({
-      windowDurationMs: firstWin?.windowDurationMs,
+      windowDurationMs:
+        firstWin?.windowDurationMs ??
+        (Number.isFinite(firstWin?.windowDurationMins) ? firstWin.windowDurationMins * 60000 : undefined),
       kind: poolOrWin.kind || firstWin?.kind,
       label: poolOrWin.label || firstWin?.label
     }, remMs);
@@ -612,36 +617,98 @@ ${__STARDUST_V9_CSS}
   }
 
   function toneForRemaining(rem) {
-    return rem >= 50 ? "ok" : rem >= 20 ? "warn" : "danger";
+    return rem <= 10 ? "danger" : rem <= 20 ? "warn" : "ok";
   }
 
   function extractWindows(entry) {
+    if (!entry || entry.enabled === false || entry.available === false || entry.auth?.status === "unauthenticated") return [];
     const ul = entry?.usageLimits || entry?.snapshot?.usageLimits;
     if (!ul || ul.unavailable || !Array.isArray(ul.windows)) return [];
     return ul.windows.filter((w) => w && w.id !== "custom_api" && Number.isFinite(w.usedPercent));
   }
 
-  function pickWindowForModel(windows, modelSlug) {
+  function pickWindowForModel(windows, modelSlug, entry) {
     if (!windows || windows.length === 0) return null;
     let pool = windows;
     if (modelSlug) {
-      const slugLower = String(modelSlug).toLowerCase();
-      const matched = windows.filter((w) => Array.isArray(w.modelIds) && w.modelIds.some((m) => String(m).toLowerCase() === slugLower || slugLower.includes(String(m).toLowerCase())));
-      if (matched.length > 0) pool = matched;
+      const bareModel = String(modelSlug).split("/").pop().toLowerCase();
+      const drv = String(entry?.driver || entry?.driverKind || entry?.provider || "").toLowerCase();
+      const isAgy = drv === "antigravity" || windows.some((w) => /^(?:gemini|claude|gpt|3p)-/i.test(String(w?.id || "")));
+      const isCur = drv === "cursor" || windows.some((w) => w?.id === "autoPercentUsed" || w?.id === "apiPercentUsed");
+      const matchesModel = (w) => {
+        if (Array.isArray(w.modelIds) && w.modelIds.length > 0) {
+          return w.modelIds.some((m) => {
+            const ml = String(m).split("/").pop().toLowerCase();
+            return ml === bareModel || bareModel.includes(ml) || ml.includes(bareModel);
+          });
+        }
+        if (isAgy) {
+          const mFam = bareModel.match(/^(gemini|claude|gpt)-/)?.[1]
+            || (bareModel.includes("gemini") ? "gemini" : bareModel.includes("claude") ? "claude" : bareModel.includes("gpt") ? "gpt" : "");
+          const wid = String(w.id || "").toLowerCase();
+          const wFam = wid.match(/^(gemini|claude|gpt|3p)-/)?.[1]
+            || (wid.includes("gemini") ? "gemini" : wid.includes("claude") ? "claude" : wid.includes("gpt") ? "gpt" : "");
+          if (mFam && wFam) return wFam === mFam || (wFam === "3p" && (mFam === "claude" || mFam === "gpt"));
+        }
+        if (isCur) {
+          const isAuto = /^(auto|default|grok|composer)/.test(bareModel);
+          if (w.id === "autoPercentUsed") return isAuto;
+          if (w.id === "apiPercentUsed") return !isAuto;
+        }
+        return false;
+      };
+      const matched = windows.filter(matchesModel);
+      if (matched.length > 0) {
+        pool = matched;
+        if (isAgy) {
+          const prioritized = matched.filter((w) => {
+            const wid = String(w.id || "").toLowerCase();
+            if (bareModel.includes("argon") && wid.startsWith("gemini-argon-")) return true;
+            if (bareModel.includes("carbon") && wid.startsWith("gemini-carbon-")) return true;
+            if (bareModel.includes("flash") && wid.includes("flash")) return true;
+            if (bareModel.includes("pro") && wid.includes("pro")) return true;
+            return false;
+          });
+          if (prioritized.length > 0) pool = prioritized;
+        }
+      }
     }
-    return pool.reduce((best, cur) => (!best || cur.usedPercent > best.usedPercent ? cur : best), null);
+    const kindOrder = { session: 0, weekly: 1, monthly: 2, other: 3 };
+    return pool.slice().sort((a, b) => {
+      const kd = (kindOrder[a.kind] ?? 3) - (kindOrder[b.kind] ?? 3);
+      if (kd !== 0) return kd;
+      return b.usedPercent - a.usedPercent;
+    })[0] || null;
+  }
+
+  function inferPoolTag(entry, win, allWins, zh) {
+    if (!win || !Array.isArray(allWins) || allWins.length < 2) return "";
+    const drv = String(entry?.driver || entry?.driverKind || entry?.provider || "").toLowerCase();
+    const wid = String(win.id || "").toLowerCase();
+    const wlbl = String(win.label || "").toLowerCase();
+    const isAgy = drv === "antigravity" || allWins.some((w) => /^(?:gemini|claude|gpt|3p)-/i.test(String(w?.id || "")));
+    if (isAgy) {
+      const hasMultiFam = new Set(allWins.map((w) => String(w?.id || "").toLowerCase().match(/^(gemini|claude|gpt|3p)/)?.[1]).filter(Boolean)).size > 1;
+      if (!hasMultiFam) return "";
+      if (wid.startsWith("gemini") || wlbl.includes("gemini")) return zh ? "Gemini 池" : "Gemini";
+      if (wid.startsWith("claude") || wlbl.includes("claude")) return zh ? "Claude 池" : "Claude";
+      if (wid.startsWith("gpt") || wlbl.includes("gpt")) return zh ? "GPT 池" : "GPT";
+      if (wid.startsWith("3p")) return zh ? "第三方池" : "3P";
+    }
+    return "";
   }
 
   function getProviderQuota(entry, modelSlug, nowInput) {
     const wins = extractWindows(entry);
     if (wins.length === 0) return null;
     const now = Number.isFinite(nowInput) ? nowInput : Date.now();
-    const target = pickWindowForModel(wins, modelSlug);
+    const target = pickWindowForModel(wins, modelSlug, entry);
     if (!target) return null;
     const remaining = Math.max(0, Math.min(100, Math.round(100 - target.usedPercent)));
     const remMs = target.resetsAt ? Date.parse(target.resetsAt) - now : NaN;
     const resetShort = Number.isFinite(remMs) && remMs > 0 ? fmtDurShort(remMs) : "";
     const zh = getLang() === "zh";
+    const poolLabel = modelSlug ? inferPoolTag(entry, target, wins, zh) : "";
     const lines = wins.map((w) => {
       const r = Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)));
       const wRemMs = w.resetsAt ? Date.parse(w.resetsAt) - now : NaN;
@@ -650,11 +717,14 @@ ${__STARDUST_V9_CSS}
       const fcTxt = fc ? " (" + fc.text + ")" : "";
       return translateWindowLabel(w.label || w.kind || w.id) + ": " + r + "%" + (zh ? " 剩余" : " left") + wReset + fcTxt;
     });
+    const headerName = (entry.displayName || entry.driverKind || entry.provider || "") + (poolLabel ? " · " + poolLabel : "");
     return {
       remaining,
       tone: toneForRemaining(remaining),
       resetShort,
-      tooltip: (entry.displayName || entry.driverKind || entry.provider || "") + "\\n" + lines.join("\\n")
+      poolLabel,
+      windowId: target.id || "",
+      tooltip: headerName + "\\n" + lines.join("\\n")
     };
   }
 
@@ -1607,7 +1677,19 @@ ${__STARDUST_V9_CSS}
       if (/month|每月|月度/i.test(lbl)) return "30d";
       return translateWindowLabel(lbl).slice(0, 8);
     })();
-    return { used: Math.round(used), remaining, resetsInMs, timeRemaining, pace, headroomDelta, tone, paceTone, shortTag };
+    let paceHint = "";
+    if (timeRemaining !== null && durMs - resetsInMs >= 120000 && used > 0 && resetsInMs > 0) {
+      const elapsed = durMs - resetsInMs;
+      const perHour = used * 3600000 / elapsed;
+      const rate = perHour < 0.1 ? "<0.1" : perHour.toFixed(1);
+      const zh = getLang() === "zh";
+      paceHint = zh ? "平均每小时消耗 " + rate + "%" : "Average usage " + rate + "%/h";
+      const toCap = (100 - used) * elapsed / used;
+      if (toCap > 0 && toCap < resetsInMs) {
+        paceHint += zh ? " · 预计 " + fmtDurLong(toCap) + " 后用尽" : " · ~" + fmtDurLong(toCap) + " to cap";
+      }
+    }
+    return { used: Math.round(used), remaining, resetsInMs, timeRemaining, pace, headroomDelta, tone, paceTone, shortTag, paceHint };
   }
   function formatProbeFailure(unavailable, zhInput) {
     const zh = typeof zhInput === "boolean" ? zhInput : getLang() === "zh";
@@ -1844,6 +1926,7 @@ ${__STARDUST_V9_CSS}
     splitSidebarWindows,
     computeWindowGauge,
     formatProbeFailure,
+    attachLiquidGlassDocument: (targetDoc) => attachLiquidGlassDocument(targetDoc),
     subscribe: (listener) => {
       const onUpdate = () => listener({ lang: getLang(), currency: getCurrency(), rate: getRate() });
       window.addEventListener("t3-quota-ui:change", onUpdate);
@@ -1859,9 +1942,12 @@ ${__STARDUST_V9_CSS}
   syncDataset();
 
   // Liquid Glass optical refraction engine (adapted from rdev/liquid-glass-react & shuding/liquid-glass, MIT License)
-  function initLiquidGlass() {
-    if (typeof document === "undefined" || !document.body) return;
-    if (document.getElementById("t3-lg-svg-defs")) return;
+  let __t3LgSvgDefsHtml = "";
+  const __t3AttachedGlassDocs = new WeakSet();
+
+  function buildLiquidGlassDefsHtml() {
+    if (__t3LgSvgDefsHtml) return __t3LgSvgDefsHtml;
+    if (typeof document === "undefined") return "";
     try {
       const smoothStep = (a, b, t) => {
         const x = Math.max(0, Math.min(1, (t - a) / (b - a)));
@@ -2010,13 +2096,8 @@ ${__STARDUST_V9_CSS}
       const sideMap = genEdgeBezelMap(110, 250, 0.14);
       const compMap = genEdgeBezelMap(220, 84, 0.26);
       const leftMap = genEdgeBezelMap(100, 260, 0.14);
-      if (!popMap || !capMap || !sideMap || !compMap || !leftMap) return;
-      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.id = "t3-lg-svg-defs";
-      svg.setAttribute("aria-hidden", "true");
-      svg.setAttribute("data-quota-ui-managed", "true");
-      svg.style.cssText = "position:fixed;top:0;left:0;width:304px;height:400px;pointer-events:none;opacity:0;z-index:-1;";
-      svg.innerHTML =
+      if (!popMap || !capMap || !sideMap || !compMap || !leftMap) return "";
+      __t3LgSvgDefsHtml =
         "<defs>" +
         mkFilter("t3-lg-popover-dark", popMap, 82, 3.6) +
         mkFilter("t3-lg-popover-light", popMap, 72, 3.2) +
@@ -2029,10 +2110,49 @@ ${__STARDUST_V9_CSS}
         mkSidebarPrismFilter("t3-lg-left-light", leftMap, 30, 2.8) +
         mkSidebarPrismFilter("t3-lg-left-dark", leftMap, 34, 3.2) +
         "</defs>";
-      document.body.appendChild(svg);
+      return __t3LgSvgDefsHtml;
+    } catch {
+      return "";
+    }
+  }
+
+  function attachLiquidGlassDocument(targetDoc) {
+    const doc = targetDoc || (typeof document !== "undefined" ? document : null);
+    if (!doc || !doc.body) return () => {};
+    if (__t3AttachedGlassDocs.has(doc)) return () => {};
+    const defsHtml = buildLiquidGlassDefsHtml();
+    if (!defsHtml) return () => {};
+    __t3AttachedGlassDocs.add(doc);
+    const win = doc.defaultView || (typeof window !== "undefined" ? window : null);
+    let svg = null;
+    let rafId = 0;
+    let onMove = null;
+    let stopMotion = null;
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      __t3AttachedGlassDocs.delete(doc);
+      try {
+        if (rafId && win && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(rafId);
+        rafId = 0;
+        if (win && onMove) win.removeEventListener("pointermove", onMove);
+        if (typeof stopMotion === "function") stopMotion();
+        if (svg && svg.parentNode) svg.parentNode.removeChild(svg);
+      } catch {}
+    };
+    try {
+      if (!doc.getElementById("t3-lg-svg-defs")) {
+        svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.id = "t3-lg-svg-defs";
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("data-quota-ui-managed", "true");
+        svg.style.cssText = "position:fixed;top:0;left:0;width:304px;height:400px;pointer-events:none;opacity:0;z-index:-1;";
+        svg.innerHTML = defsHtml;
+        doc.body.appendChild(svg);
+      }
 
       // RAF-throttled dynamic specular rim lighting for Model Picker, trigger capsule, right sidebar, composer, & left sidebar
-      let rafId = 0;
       let lastX = 0;
       let lastY = 0;
       let lastTarget = null;
@@ -2049,7 +2169,7 @@ ${__STARDUST_V9_CSS}
       };
       const updateSpecular = () => {
         rafId = 0;
-        const pop = document.querySelector('[data-slot="popover-popup"]:has([data-model-picker-content])');
+        const pop = doc.querySelector('[data-slot="popover-popup"]:has([data-model-picker-content])');
         if (pop) applySpecularVars(pop);
         const sideCard = lastTarget && lastTarget.closest ? lastTarget.closest('[data-thread-details-card]') : null;
         if (sideCard) applySpecularVars(sideCard);
@@ -2068,13 +2188,27 @@ ${__STARDUST_V9_CSS}
           }
         }
       };
-      window.addEventListener("pointermove", (ev) => {
-        lastX = ev.clientX;
-        lastY = ev.clientY;
-        lastTarget = ev.target;
-        if (!rafId) rafId = window.requestAnimationFrame(updateSpecular);
-      }, { passive: true });
+      if (win) {
+        onMove = (ev) => {
+          lastX = ev.clientX;
+          lastY = ev.clientY;
+          lastTarget = ev.target;
+          if (!rafId && typeof win.requestAnimationFrame === "function") {
+            rafId = win.requestAnimationFrame(updateSpecular);
+          }
+        };
+        win.addEventListener("pointermove", onMove, { passive: true });
+        if (typeof document !== "undefined" && doc !== document) {
+          stopMotion = initMicroMotionSuite(doc, win);
+          win.addEventListener("pagehide", cleanup, { once: true });
+        }
+      }
     } catch {}
+    return cleanup;
+  }
+
+  function initLiquidGlass() {
+    attachLiquidGlassDocument(typeof document !== "undefined" ? document : null);
   }
 
   function initInsporaSidebarGlider() {
@@ -2208,7 +2342,7 @@ ${__STARDUST_V9_CSS}
           subtree: true,
           childList: true,
           attributes: true,
-          attributeFilter: ["aria-current", "data-active"],
+          attributeFilter: ["aria-current", "data-active", "aria-expanded"],
         });
 
         if (typeof ResizeObserver === "function") {
@@ -2245,13 +2379,21 @@ ${__STARDUST_V9_CSS}
     } catch {}
   }
 
-  function initMicroMotionSuite() {
+  function initMicroMotionSuite(targetDoc, targetWin) {
+    const doc = targetDoc || (typeof document !== "undefined" ? document : null);
+    const win = targetWin || (doc && doc.defaultView) || (typeof window !== "undefined" ? window : null);
+    if (!doc || !win) return () => {};
+    const disposers = [];
+    const on = (el, type, fn, opts) => {
+      el.addEventListener(type, fn, opts);
+      disposers.push(() => { try { el.removeEventListener(type, fn, opts); } catch {} });
+    };
     try {
       const reducedMotion = () =>
-        Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+        Boolean(win.matchMedia && win.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
       // 1. Codeblock Copy Specular Sweep + Button Pop (zero idle)
-      document.addEventListener("click", (ev) => {
+      on(doc, "click", (ev) => {
         if (reducedMotion()) return;
         const btn = ev.target && ev.target.closest ? ev.target.closest(".chat-markdown-codeblock-header button") : null;
         if (!btn) return;
@@ -2265,7 +2407,7 @@ ${__STARDUST_V9_CSS}
         void block.offsetWidth;
         btn.setAttribute("data-t3-copy-pop", "true");
         block.setAttribute("data-t3-copied", "true");
-        window.setTimeout(() => {
+        win.setTimeout(() => {
           btn.removeAttribute("data-t3-copy-pop");
           block.removeAttribute("data-t3-copied");
         }, 460);
@@ -2277,19 +2419,20 @@ ${__STARDUST_V9_CSS}
       let msgObsTimer = 0;
       const stopMsgObs = () => {
         if (msgObs) { msgObs.disconnect(); msgObs = null; }
-        if (msgObsTimer) { window.clearTimeout(msgObsTimer); msgObsTimer = 0; }
+        if (msgObsTimer) { win.clearTimeout(msgObsTimer); msgObsTimer = 0; }
       };
+      disposers.push(stopMsgObs);
       const triggerSendPulse = (composerHost) => {
         if (reducedMotion()) return;
         freshWindowUntil = performance.now() + 1200;
         const submitBtn = composerHost && composerHost.querySelector
           ? composerHost.querySelector('[data-chat-composer-footer="true"] button[type="submit"]')
-          : document.querySelector('[data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"]');
+          : doc.querySelector('[data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"]');
         if (submitBtn) {
           submitBtn.removeAttribute("data-t3-submit-lift");
           void submitBtn.offsetWidth;
           submitBtn.setAttribute("data-t3-submit-lift", "true");
-          window.setTimeout(() => submitBtn.removeAttribute("data-t3-submit-lift"), 260);
+          win.setTimeout(() => submitBtn.removeAttribute("data-t3-submit-lift"), 260);
         }
         stopMsgObs();
         msgObs = new MutationObserver((records) => {
@@ -2304,23 +2447,23 @@ ${__STARDUST_V9_CSS}
                 : (n.querySelector ? n.querySelector("[data-user-message-bubble]") : null);
               if (bubble && !bubble.hasAttribute("data-t3-fresh-msg")) {
                 bubble.setAttribute("data-t3-fresh-msg", "true");
-                window.setTimeout(() => bubble.removeAttribute("data-t3-fresh-msg"), 320);
+                win.setTimeout(() => bubble.removeAttribute("data-t3-fresh-msg"), 320);
                 stopMsgObs();
                 return;
               }
             }
           }
         });
-        if (document.body) msgObs.observe(document.body, { childList: true, subtree: true });
-        msgObsTimer = window.setTimeout(stopMsgObs, 1250);
+        if (doc.body) msgObs.observe(doc.body, { childList: true, subtree: true });
+        msgObsTimer = win.setTimeout(stopMsgObs, 1250);
       };
-      document.addEventListener("click", (ev) => {
+      on(doc, "click", (ev) => {
         const submitBtn = ev.target && ev.target.closest
           ? ev.target.closest('[data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"]:not(:disabled)')
           : null;
         if (submitBtn) triggerSendPulse(submitBtn.closest('[data-slot="composer-host"]'));
       }, { passive: true });
-      document.addEventListener("keydown", (ev) => {
+      on(doc, "keydown", (ev) => {
         if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
         const host = ev.target && ev.target.closest ? ev.target.closest('[data-slot="composer-host"]') : null;
         if (host) triggerSendPulse(host);
@@ -2366,52 +2509,169 @@ ${__STARDUST_V9_CSS}
         group.setAttribute("data-t3-seg-ready", "true");
         let glider = group.querySelector(':scope > .t3-seg-glider');
         if (!glider) {
-          glider = document.createElement("div");
+          glider = doc.createElement("div");
           glider.className = "t3-seg-glider";
           glider.setAttribute("data-quota-ui-managed", "true");
           glider.setAttribute("aria-hidden", "true");
           group.insertBefore(glider, group.firstChild);
         }
-        const mo = new MutationObserver(() => window.requestAnimationFrame(() => syncGroup(group, false)));
+        const mo = new MutationObserver(() => win.requestAnimationFrame(() => syncGroup(group, false)));
         mo.observe(group, { subtree: true, attributes: true, attributeFilter: ["data-pressed", "aria-pressed", "class"] });
+        disposers.push(() => mo.disconnect());
         if (typeof ResizeObserver === "function") {
           const ro = new ResizeObserver(() => syncGroup(group, true));
           ro.observe(group);
+          disposers.push(() => ro.disconnect());
         }
-        window.requestAnimationFrame(() => syncGroup(group, true));
+        win.requestAnimationFrame(() => syncGroup(group, true));
       };
       const scanSegmentedGroups = () => {
-        const groups = document.querySelectorAll('[data-slot="toggle-group"][data-variant="segmented"]');
+        const groups = doc.querySelectorAll('[data-slot="toggle-group"][data-variant="segmented"]');
         for (let i = 0; i < groups.length; i += 1) attachGroup(groups[i]);
       };
+      // 5b. Model Picker Sliding Glass Provider Tabs & Shared Row Hover Glider (zero idle)
+      const attachedMpTabHosts = new WeakSet();
+      const attachMpTabs = (host) => {
+        if (!host || attachedMpTabHosts.has(host)) return;
+        attachedMpTabHosts.add(host);
+        host.setAttribute("data-t3-mp-tabs-ready", "true");
+        let glider = host.querySelector(":scope > .t3-mp-tab-glider");
+        if (!glider) {
+          glider = doc.createElement("div");
+          glider.className = "t3-mp-tab-glider";
+          glider.setAttribute("data-quota-ui-managed", "true");
+          glider.setAttribute("aria-hidden", "true");
+          host.insertBefore(glider, host.firstChild);
+        }
+        const syncTabs = (snap) => {
+          if (!host.isConnected) return;
+          const active = host.querySelector('button[aria-pressed="true"]');
+          if (!active) { glider.style.opacity = "0"; return; }
+          const hr = host.getBoundingClientRect();
+          const ar = active.getBoundingClientRect();
+          if (ar.width <= 0 || ar.height <= 0) { glider.style.opacity = "0"; return; }
+          const x = ar.left - hr.left + host.scrollLeft;
+          const y = ar.top - hr.top + host.scrollTop;
+          if (snap || reducedMotion()) {
+            glider.style.transition = "none";
+            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+            glider.style.width = ar.width.toFixed(1) + "px";
+            glider.style.height = ar.height.toFixed(1) + "px";
+            void glider.offsetHeight;
+            glider.style.transition = "";
+          } else {
+            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+            glider.style.width = ar.width.toFixed(1) + "px";
+            glider.style.height = ar.height.toFixed(1) + "px";
+          }
+          glider.style.opacity = "1";
+        };
+        const mo = new MutationObserver(() => win.requestAnimationFrame(() => syncTabs(false)));
+        mo.observe(host, { subtree: true, attributes: true, attributeFilter: ["aria-pressed", "class"] });
+        disposers.push(() => mo.disconnect());
+        if (typeof ResizeObserver === "function") {
+          const ro = new ResizeObserver(() => syncTabs(true));
+          ro.observe(host);
+          disposers.push(() => ro.disconnect());
+        }
+        win.requestAnimationFrame(() => syncTabs(true));
+      };
+      const attachedMpLists = new WeakSet();
+      const attachMpList = (list) => {
+        if (!list || attachedMpLists.has(list)) return;
+        attachedMpLists.add(list);
+        list.setAttribute("data-t3-mp-list-ready", "true");
+        let glider = list.querySelector(":scope > .t3-mp-row-glider");
+        if (!glider) {
+          glider = doc.createElement("div");
+          glider.className = "t3-mp-row-glider";
+          glider.setAttribute("data-quota-ui-managed", "true");
+          glider.setAttribute("aria-hidden", "true");
+          list.insertBefore(glider, list.firstChild);
+        }
+        let visible = false;
+        list.addEventListener("pointerover", (ev) => {
+          const opt = ev.target && ev.target.closest ? ev.target.closest('[role="option"]') : null;
+          if (!opt || !list.contains(opt) || opt.getAttribute("aria-selected") === "true") {
+            glider.style.opacity = "0";
+            visible = false;
+            return;
+          }
+          const lr = list.getBoundingClientRect();
+          const or = opt.getBoundingClientRect();
+          if (or.height <= 0 || lr.width <= 0) return;
+          const x = or.left - lr.left + list.scrollLeft;
+          const y = or.top - lr.top + list.scrollTop;
+          if (!visible || reducedMotion()) {
+            glider.style.transition = "none";
+            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+            glider.style.width = or.width.toFixed(1) + "px";
+            glider.style.height = or.height.toFixed(1) + "px";
+            void glider.offsetHeight;
+            glider.style.transition = "";
+          } else {
+            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+            glider.style.width = or.width.toFixed(1) + "px";
+            glider.style.height = or.height.toFixed(1) + "px";
+          }
+          glider.style.opacity = "1";
+          visible = true;
+        }, { passive: true });
+        list.addEventListener("pointerleave", () => {
+          glider.style.opacity = "0";
+          visible = false;
+        }, { passive: true });
+      };
+      const scanModelPickerEnhancements = () => {
+        const tabHost = doc.querySelector("[data-model-picker-sidebar] > div:first-child > div");
+        if (tabHost) attachMpTabs(tabHost);
+        const listHost = doc.querySelector('[data-model-picker-content] [data-slot="combobox-list"]');
+        if (listHost) attachMpList(listHost);
+      };
       scanSegmentedGroups();
-      window.setTimeout(scanSegmentedGroups, 400);
-      document.addEventListener("pointerover", (ev) => {
-        const g = ev.target && ev.target.closest ? ev.target.closest('[data-slot="toggle-group"][data-variant="segmented"]') : null;
+      win.setTimeout(scanSegmentedGroups, 400);
+      on(doc, "pointerover", (ev) => {
+        if (!ev.target || !ev.target.closest) return;
+        const g = ev.target.closest('[data-slot="toggle-group"][data-variant="segmented"]');
         if (g) attachGroup(g);
+        const mp = ev.target.closest("[data-model-picker-content]");
+        if (mp) scanModelPickerEnhancements();
       }, { passive: true });
-      document.addEventListener("click", (ev) => {
-        const g = ev.target && ev.target.closest ? ev.target.closest('[data-slot="toggle-group"][data-variant="segmented"]') : null;
+      on(doc, "click", (ev) => {
+        if (!ev.target || !ev.target.closest) return;
+        const g = ev.target.closest('[data-slot="toggle-group"][data-variant="segmented"]');
         if (g) {
           attachGroup(g);
-          window.requestAnimationFrame(() => syncGroup(g, false));
-        } else {
-          window.setTimeout(scanSegmentedGroups, 120);
+          win.requestAnimationFrame(() => syncGroup(g, false));
+          return;
+        }
+        if (ev.target.closest('[data-composer-model-trigger], [data-chat-provider-model-picker="true"], button:has([data-chat-provider-model-picker-label="true"]), [data-model-picker-content]')) {
+          win.setTimeout(scanModelPickerEnhancements, 40);
+          win.setTimeout(scanModelPickerEnhancements, 160);
+          return;
+        }
+        if (ev.target.closest('a[href], [role="tab"], [data-slot="sidebar-menu-button"]')) {
+          win.setTimeout(scanSegmentedGroups, 120);
         }
       }, { passive: true });
-      window.addEventListener("popstate", () => window.setTimeout(scanSegmentedGroups, 150));
-      // 6. Slow Viscous Liquid Button Ripple on trigger click (zero idle)
+      on(win, "popstate", () => win.setTimeout(scanSegmentedGroups, 150));
+      // 6. Snappy Liquid Button Ripple on trigger click (zero idle, 320ms)
       const RIPPLE_SEL = '[data-workspace-titlebar-controls] button, [data-composer-model-trigger], [data-chat-provider-model-picker="true"], [data-slot="composer-host"] [data-chat-composer-footer="true"] button, [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button';
-      document.addEventListener("click", (ev) => {
+      on(doc, "click", (ev) => {
         if (reducedMotion()) return;
         const btn = ev.target && ev.target.closest ? ev.target.closest(RIPPLE_SEL) : null;
         if (!btn || btn.disabled) return;
         btn.removeAttribute("data-t3-liquid-ripple");
         void btn.offsetWidth;
         btn.setAttribute("data-t3-liquid-ripple", "true");
-        window.setTimeout(() => btn.removeAttribute("data-t3-liquid-ripple"), 560);
+        win.setTimeout(() => btn.removeAttribute("data-t3-liquid-ripple"), 360);
       }, { passive: true });
     } catch {}
+    return () => {
+      for (let i = 0; i < disposers.length; i += 1) {
+        try { disposers[i](); } catch {}
+      }
+    };
   }
 
   window.addEventListener("DOMContentLoaded", () => {
@@ -2588,6 +2848,15 @@ function patchUsageLimitsShared(src) {
     /([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\([A-Za-z0-9_$]+\(([A-Za-z0-9_$]+)\)\)\?\?(`instance:\$\{\2\.instanceId\}`)/g,
     "$1=$3",
   );
+  // v0.1.16+ extracted provider identity helper & pre-computed account key fallback
+  out = out.replace(
+    /([A-Za-z0-9_$]+=\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>)\2\([A-Za-z0-9_$]+\(\4\)\)\?\?(`\$\{\3\}:\$\{\4\.instanceId\}`)/g,
+    "$1$5",
+  );
+  out = out.replace(
+    /(let [A-Za-z0-9_$]+=\{provider:([A-Za-z0-9_$]+),limits:\2\.usageLimits\},([A-Za-z0-9_$]+)=)[A-Za-z0-9_$]+\?\?(`instance:\$\{\2\.instanceId\}`)/g,
+    "$1$4",
+  );
 
   // 2. Emit side-by-side per-account pools when a provider has multiple accounts (Account 1 Left, Account 2 Right)
   if (!out.includes("splitAccount:")) {
@@ -2708,18 +2977,20 @@ function patchUsageLimitsView(src) {
         `function ${eeFn}(${eArg}){let ${tMemo}=(0,${uNs}.c)(19),{pool:${nPool},now:${rNow}}=${eArg},${iVar};${tMemo}[0]===${nPool}?${iVar}=${tMemo}[1]:(${iVar}=${nPool}.splitAccount?.accentColor||${feFn}(${nPool}.driver),${tMemo}[0]=${nPool},${tMemo}[1]=${iVar});let ${aColor}=${iVar},${oVar};${tMemo}[2]===${nPool}?${oVar}=${tMemo}[3]:(${oVar}=(()=>{const __b=${hMap}.get(${nPool}.driver)?.label??String(${nPool}.driver);return ${nPool}.splitAccount?(${nPool}.splitAccount.displayName||(${nPool}.splitTotal>1?\`\${__b} \${${nPool}.splitIndex}\`:__b)):__b})(),${tMemo}[2]=${nPool},${tMemo}[3]=${oVar});let ${sLbl}=${oVar},${cOut};if(${tMemo}[4]!==${aColor}||${tMemo}[5]!==${sLbl}||${tMemo}[6]!==${rNow}||${tMemo}[7]!==${nPool}){let ${eWins}=${zFn}(${nPool}),${iconEl};const __col1=Boolean(${nPool}.splitAccount)||${eWins}.length<=1;${tMemo}[9]!==${sLbl}||${tMemo}[10]!==${nPool}?(${iconEl}=(0,${jsxNs}.jsx)(${hIconComp},{driverKind:${nPool}.driver,displayName:${sLbl},accentColor:${nPool}.splitAccount?.accentColor,showBadge:Boolean(${nPool}.splitAccount?.accentColor),indicatorBackground:"var(--background)",className:"size-5",iconClassName:"size-4 text-foreground/80"}),${midBlock},${cOut}=(0,${jsxNs}.jsxs)("section",{className:__col1?"t3-quota-section t3-quota-col-1 flex flex-col gap-1.5":"t3-quota-section t3-quota-col-2 flex flex-col gap-1.5",children:[${h2El},(0,${jsxNs}.jsx)("div",{className:__col1?"t3-quota-grid-1 grid grid-cols-1 gap-2":"t3-quota-grid grid grid-cols-1 gap-2 md:grid-cols-2",children:${cardsMapExpr}})]})`,
     );
 
-    // 3b. 0.1.11+ flattened React Compiler PoolSection (ze) with GT i18n hook
+    // 3b. 0.1.11+ & 0.1.16+ flattened React Compiler PoolSection (ze / Ot) with optional links prop
     if (!out.includes("t3-quota-col-1")) {
       out = out.replace(
-        /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.c\)\(\d+\),\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)\}=\2,([A-Za-z0-9_$]+);\3\[0\]===\5\.driver\?\7=\3\[1\]:\(\7=([A-Za-z0-9_$]+)\(\5\.driver\),\3\[0\]=\5\.driver,\3\[1\]=\7\);let ([A-Za-z0-9_$]+)=\7,([A-Za-z0-9_$]+);\3\[2\]===\5\.driver\?\10=\3\[3\]:\(\10=([A-Za-z0-9_$]+)\.get\(\5\.driver\)\?\.label\?\?String\(\5\.driver\),\3\[2\]=\5\.driver,\3\[3\]=\10\);let ([A-Za-z0-9_$]+)=\10,([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\5\),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),([A-Za-z0-9_$]+);\3\[4\]!==\12\|\|\3\[5\]!==\5\.driver\?\(\17=\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:\5\.driver,displayName:\12,indicatorBackground:[`"']var\(--background\)[`"'],className:[`"']size-5[`"'],iconClassName:[`"']size-4 text-foreground\/80[`"']\}\),\3\[4\]=\12,\3\[5\]=\5\.driver,\3\[6\]=\17\):\17=\3\[6\];([\s\S]{0,700}?)return \3\[(\d+)\]!==([A-Za-z0-9_$]+)\|\|\3\[(\d+)\]!==([A-Za-z0-9_$]+)\?\(([A-Za-z0-9_$]+)=\(0,\18\.jsxs\)\([`"']section[`"'],\{className:[`"']flex flex-col gap-3[`"'],children:\[\22,\24\]\}\),\3\[\21\]=\22,\3\[\23\]=\24,\3\[(\d+)\]=\25\):\25=\3\[\26\],\25\}/,
+        /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.c\)\((\d+)\),\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)(,links:[A-Za-z0-9_$]+)?\}=\2,([A-Za-z0-9_$]+);\3\[0\]===\6\.driver\?\9=\3\[1\]:\(\9=([A-Za-z0-9_$]+)\(\6\.driver\),\3\[0\]=\6\.driver,\3\[1\]=\9\);let ([A-Za-z0-9_$]+)=\9,([A-Za-z0-9_$]+);\3\[2\]===\6\.driver\?\12=\3\[3\]:\(\12=([A-Za-z0-9_$]+)\.get\(\6\.driver\)\?\.label\?\?String\(\6\.driver\),\3\[2\]=\6\.driver,\3\[3\]=\12\);let ([A-Za-z0-9_$]+)=\12,([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\6\),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\),([A-Za-z0-9_$]+);\3\[4\]!==\14\|\|\3\[5\]!==\6\.driver\?\(\19=\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:\6\.driver,displayName:\14,indicatorBackground:[`"']var\(--background\)[`"'],className:[`"']size-5[`"'],iconClassName:[`"']size-4 text-foreground\/80[`"']\}\),\3\[4\]=\14,\3\[5\]=\6\.driver,\3\[6\]=\19\):\19=\3\[6\];([\s\S]{0,900}?)return \3\[(\d+)\]!==([A-Za-z0-9_$]+)\|\|\3\[(\d+)\]!==([A-Za-z0-9_$]+)\?\(([A-Za-z0-9_$]+)=\(0,\20\.jsxs\)\([`"']section[`"'],\{className:[`"']flex flex-col gap-3[`"'],children:\[\24,\26\]\}\),\3\[\23\]=\24,\3\[\25\]=\26,\3\[(\d+)\]=\27\):\27=\3\[\28\],\27\}/,
         (
           _,
           fn,
           eArg,
           tM,
           cNs,
+          slotCountStr,
           nPool,
           rNow,
+          linksRest,
           iVar,
           colorFn,
           aCol,
@@ -2740,15 +3011,20 @@ function patchUsageLimitsView(src) {
           cardsEl,
           gOut,
           s3,
-        ) =>
-          `function ${fn}(${eArg}){let ${tM}=(0,${cNs}.c)(22),{pool:${nPool},now:${rNow}}=${eArg},${iVar};${tM}[0]===${nPool}?${iVar}=${tM}[1]:(${iVar}=${nPool}.splitAccount?.accentColor||${colorFn}(${nPool}.driver),${tM}[0]=${nPool},${tM}[1]=${iVar});let ${aCol}=${iVar},${oVar};${tM}[2]===${nPool}?${oVar}=${tM}[3]:(${oVar}=(()=>{const __b=${provMap}.get(${nPool}.driver)?.label??String(${nPool}.driver);return ${nPool}.splitAccount?(${nPool}.splitAccount.displayName||(${nPool}.splitTotal>1?\`\${__b} \${${nPool}.splitIndex}\`:__b)):__b})(),${tM}[2]=${nPool},${tM}[3]=${oVar});let ${sLbl}=${oVar},${lWins}=${zFn}(${nPool}),${uGt}=${gtFn}(),${fIcon};const __col1=Boolean(${nPool}.splitAccount)||${lWins}.length<=1;${tM}[4]!==${sLbl}||${tM}[5]!==${nPool}?(${fIcon}=(0,${jsxNs}.jsx)(${iconComp},{driverKind:${nPool}.driver,displayName:${sLbl},accentColor:${nPool}.splitAccount?.accentColor,showBadge:Boolean(${nPool}.splitAccount?.accentColor),indicatorBackground:"var(--background)",className:"size-5",iconClassName:"size-4 text-foreground/80"}),${tM}[4]=${sLbl},${tM}[5]=${nPool},${tM}[6]=${fIcon}):${fIcon}=${tM}[6];${midBody}return ${tM}[${s1}]!==${h2El}||${tM}[${s2}]!==${cardsEl}||${tM}[19]!==__col1?(${gOut}=(0,${jsxNs}.jsxs)("section",{className:__col1?"t3-quota-section t3-quota-col-1 flex flex-col gap-1.5":"t3-quota-section t3-quota-col-2 flex flex-col gap-1.5",children:[${h2El},(0,${jsxNs}.jsx)("div",{className:__col1?"t3-quota-grid-1 grid grid-cols-1 gap-2":"t3-quota-grid grid grid-cols-1 gap-2 md:grid-cols-2",children:${cardsEl}})]}),${tM}[${s1}]=${h2El},${tM}[${s2}]=${cardsEl},${tM}[19]=__col1,${tM}[${s3}]=${gOut}):${gOut}=${tM}[${s3}],${gOut}}`,
+        ) => {
+          const baseSlots = Number(slotCountStr) || 22;
+          const colSlot = baseSlots;
+          const totalSlots = baseSlots + 1;
+          return `function ${fn}(${eArg}){let ${tM}=(0,${cNs}.c)(${totalSlots}),{pool:${nPool},now:${rNow}${linksRest || ""}}=${eArg},${iVar};${tM}[0]===${nPool}?${iVar}=${tM}[1]:(${iVar}=${nPool}.splitAccount?.accentColor||${colorFn}(${nPool}.driver),${tM}[0]=${nPool},${tM}[1]=${iVar});let ${aCol}=${iVar},${oVar};${tM}[2]===${nPool}?${oVar}=${tM}[3]:(${oVar}=(()=>{const __b=${provMap}.get(${nPool}.driver)?.label??String(${nPool}.driver);return ${nPool}.splitAccount?(${nPool}.splitAccount.displayName||(${nPool}.splitTotal>1?\`\${__b} \${${nPool}.splitIndex}\`:__b)):__b})(),${tM}[2]=${nPool},${tM}[3]=${oVar});let ${sLbl}=${oVar},${lWins}=${zFn}(${nPool}),${uGt}=${gtFn}(),${fIcon};const __col1=Boolean(${nPool}.splitAccount)||${lWins}.length<=1;${tM}[4]!==${sLbl}||${tM}[5]!==${nPool}?(${fIcon}=(0,${jsxNs}.jsx)(${iconComp},{driverKind:${nPool}.driver,displayName:${sLbl},accentColor:${nPool}.splitAccount?.accentColor,showBadge:Boolean(${nPool}.splitAccount?.accentColor),indicatorBackground:"var(--background)",className:"size-5",iconClassName:"size-4 text-foreground/80"}),${tM}[4]=${sLbl},${tM}[5]=${nPool},${tM}[6]=${fIcon}):${fIcon}=${tM}[6];${midBody}return ${tM}[${s1}]!==${h2El}||${tM}[${s2}]!==${cardsEl}||${tM}[${colSlot}]!==__col1?(${gOut}=(0,${jsxNs}.jsxs)("section",{className:__col1?"t3-quota-section t3-quota-col-1 flex flex-col gap-1.5":"t3-quota-section t3-quota-col-2 flex flex-col gap-1.5",children:[${h2El},(0,${jsxNs}.jsx)("div",{className:__col1?"t3-quota-grid-1 grid grid-cols-1 gap-2":"t3-quota-grid grid grid-cols-1 gap-2 md:grid-cols-2",children:${cardsEl}})]}),${tM}[${s1}]=${h2El},${tM}[${s2}]=${cardsEl},${tM}[${colSlot}]=__col1,${tM}[${s3}]=${gOut}):${gOut}=${tM}[${s3}],${gOut}}`;
+        },
       );
     }
 
-    // Key pool fragments by poolKey ?? driver in De / Be
+    // Key pool fragments by poolKey ?? driver in De / Be / At (supports optional v0.1.16 links prop)
     out = out.replace(
-      /children:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)\}\)\},\3\.driver\)/g,
-      "children:(0,$1.jsx)($2,{pool:$3,now:$4})},$3.poolKey??$3.driver)",
+      /children:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{pool:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+)(,[^}]+)?\}\)\},\3\.driver\)/g,
+      (_, jNs, comp, poolV, nowV, extra) =>
+        `children:(0,${jNs}.jsx)(${comp},{pool:${poolV},now:${nowV}${extra || ""}})},${poolV}.poolKey??${poolV}.driver)`,
     );
   }
 
@@ -2999,16 +3275,21 @@ function patchChatUsageBundle(src) {
     }
   }
 
-  // 3. Chart Y-axis clean RMB tick scaling
+  // 3. Chart Y-axis clean RMB tick scaling (v0.1.13–0.1.15 2-arg & v0.1.16+ 3-arg minStep)
   out = out.replace(
     /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\2\.reduce\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>\6\.bands\.reduce\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>Math\.max\(\7,\8\.value\),\5\),0\);return \4===0&&\3\.size>0\?\{max:([A-Za-z0-9_$]+),ticks:([A-Za-z0-9_$]+),labeled:!1\}:\{\.\.\.([A-Za-z0-9_$]+)\(\4,\9\),labeled:!0\}\}/,
     (_, fnName, colsArg, loadArg, maxVar, a1, b1, a2, b2, wnIdent, pnIdent, nnIdent) =>
       `function ${fnName}(${colsArg},${loadArg},__metric){let ${maxVar}=${colsArg}.reduce((${a1},${b1})=>${b1}.bands.reduce((${a2},${b2})=>Math.max(${a2},${b2}.value),${a1}),0);if(${maxVar}===0&&${loadArg}.size>0)return{max:${wnIdent},ticks:${pnIdent},labeled:!1};if(__metric==="cost"&&__t3UsageCny()&&${maxVar}>0){const __r=__t3UsageRate(),__sc=${nnIdent}(${maxVar}*__r,${wnIdent});return{max:__sc.max/__r,ticks:__sc.ticks.map(v=>v/__r),labeled:!0}}return{...${nnIdent}(${maxVar},${wnIdent}),labeled:!0}}`,
   );
   out = out.replace(
-    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\2,\3,\4\),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\7,\6\)/,
-    (_, lnName, pArg, mArg, metricArg, provArg, loadArg, aVar, onFn, oVar, fnFn) =>
-      `function ${lnName}(${pArg},${mArg},${metricArg},${provArg},${loadArg}){let ${aVar}=${onFn}(${pArg},${mArg},${metricArg}),${oVar}=${fnFn}(${aVar},${loadArg},${metricArg})`,
+    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\2\.reduce\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>\7\.bands\.reduce\(\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)=>Math\.max\(\8,\9\.value\),\6\),0\);return \5===0&&\3\.size>0\?\{max:([A-Za-z0-9_$]+),ticks:([A-Za-z0-9_$]+),labeled:!1\}:\{\.\.\.([A-Za-z0-9_$]+)\(\5,\10,\4\),labeled:!0\}\}/,
+    (_, fnName, colsArg, loadArg, stepArg, maxVar, a1, b1, a2, b2, wnIdent, pnIdent, nnIdent) =>
+      `function ${fnName}(${colsArg},${loadArg},${stepArg},__metric){let ${maxVar}=${colsArg}.reduce((${a1},${b1})=>${b1}.bands.reduce((${a2},${b2})=>Math.max(${a2},${b2}.value),${a1}),0);if(${maxVar}===0&&${loadArg}.size>0)return{max:${wnIdent},ticks:${pnIdent},labeled:!1};if(__metric==="cost"&&__t3UsageCny()&&${maxVar}>0){const __r=__t3UsageRate(),__sc=${nnIdent}(${maxVar}*__r,${wnIdent},${stepArg});return{max:__sc.max/__r,ticks:__sc.ticks.map(v=>v/__r),labeled:!0}}return{...${nnIdent}(${maxVar},${wnIdent},${stepArg}),labeled:!0}}`,
+  );
+  out = out.replace(
+    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\2,\3,\4\),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\7,\6(,[^)]+)?\)/,
+    (_, lnName, pArg, mArg, metricArg, provArg, loadArg, aVar, onFn, oVar, fnFn, stepTail) =>
+      `function ${lnName}(${pArg},${mArg},${metricArg},${provArg},${loadArg}){let ${aVar}=${onFn}(${pArg},${mArg},${metricArg}),${oVar}=${fnFn}(${aVar},${loadArg}${stepTail || ""},${metricArg})`,
   );
 
   out = out.replace(
@@ -3421,8 +3702,8 @@ function patchModelPickerBundle(src) {
     );
   }
 
-  // Auto-heal v1.2.1 Model Picker badge label to show `剩 72%` in zh (matching Stardust Red Box #1)
-  if (out.includes('children:q.remaining+"%"')) {
+  // Auto-heal v1.2.1 Model Picker badge label only on legacy non-ring badges
+  if (!out.includes("t3-mp-ring") && out.includes('children:q.remaining+"%"')) {
     out = out.replace(
       'children:q.remaining+"%"',
       'children:(globalThis.__t3QuotaUi?.isZh?.()?"剩 ":"")+q.remaining+"%"',
@@ -3435,6 +3716,7 @@ function patchModelPickerBundle(src) {
   //   3) Switch Gt split container directly to vertical flex-col so V18 Starship slider ALWAYS sits INSIDE popover
   //   4) Localize search placeholder `搜索模型…`
   const applyV9ModelPickerStructure = (code) => {
+    if (code.includes("function __t3MpShortTabName(")) return code;
     let s = code;
     // 1. Force vertical stack on Gt container holding [G, effortColumn]
     s = s.replace(
@@ -3456,7 +3738,7 @@ function patchModelPickerBundle(src) {
       /children:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{className:`size-5 fill-current shrink-0`,"aria-hidden":!0\}\)/,
       'children:(globalThis.__t3QuotaUi?.isZh?.()?"常用":"Fav")',
     );
-    // 5. Turn EVERY provider tab button icon (`children:(0,Q.jsx)(we,{driverKind:t.driverKind,...})`) into clean text pill
+    // 5. Turn EVERY provider tab button icon into clean text pill (v0.1.13–0.1.15 inline + v0.1.16+ hoisted memo var in zt)
     s = s.replace(
       /children:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:([A-Za-z0-9_$]+)\.driverKind,displayName:\3\.displayName,[\s\S]{0,360}?\}\)/,
       'children:__t3MpShortTabName($3)',
@@ -3464,6 +3746,10 @@ function patchModelPickerBundle(src) {
     s = s.replace(
       /children:\(0,([A-Za-z0-9_$]+)\.jsxs\)\(\1\.Fragment,\{children:\[\(0,\1\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:([A-Za-z0-9_$]+)\.driverKind,[\s\S]{0,360}?\}\),\(0,\1\.jsx\)\(__T3MpProviderMini,\{entry:\3\}\)\]\}\)/,
       'children:__t3MpShortTabName($3)',
+    );
+    s = s.replace(
+      /([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{driverKind:([A-Za-z0-9_$.]+)\.driverKind,displayName:\4\.displayName,[\s\S]{0,420}?\}\)/,
+      '$1=__t3MpShortTabName($4)',
     );
     if (!s.includes("function __t3MpShortTabName(")) {
       s += `\nfunction __t3MpShortTabName(t){const n=String(t?.displayName||t?.driverKind||"");if(/antigravity/i.test(n)){const m=n.match(/\\d+/);return m?"AG"+m[0]:"AG1"}if(/claude/i.test(n)){const m=n.match(/\\d+/);return m?"Claude"+m[0]:"Claude"}if(/codex|openai/i.test(n))return"Codex";if(/gemini/i.test(n))return"Gemini";if(/grok|xai/i.test(n))return"Grok";if(/cursor/i.test(n))return"Cursor";return n.split(/\\s+/)[0].slice(0,10)}\n`;
@@ -3507,7 +3793,7 @@ function patchModelPickerBundle(src) {
       ),
   );
 
-  out += `\nfunction __T3MpQuotaBadge({entry,modelSlug}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);const q=globalThis.__t3QuotaUi?.getProviderQuota?.(entry,modelSlug,Date.now());if(!q)return null;const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;return(0,${jsxNs}.jsx)("span",{className:"t3-mp-quota-badge t3-mp-quota-"+q.tone,title:q.tooltip,children:(zh?"剩 ":"")+q.remaining+"%"})}\nfunction __T3MpProviderMini({entry}){const q=globalThis.__t3QuotaUi?.getProviderQuota?.(entry,null,Date.now());if(!q)return null;return(0,${jsxNs}.jsx)("span",{className:"t3-mp-provider-pill t3-q-"+q.tone,title:q.tooltip,children:q.remaining})}\n`;
+  out += `\nfunction __T3MpQuotaBadge(){return null}\nfunction __T3MpProviderMini(){return null}\n`;
 
   return applyV9ModelPickerStructure(out);
 }
@@ -3536,7 +3822,7 @@ export function patchChatTopbarBundle(src) {
 
   // 1. Liquid Glass Optical Lens Effort Slider + 1-click Permissions Switcher (rdev/liquid-glass-react refraction)
   if (jsxNs) {
-    const monoSliderFn = `function __T3EffortSlider({options,selectedId,disabled,onPick}){const trackRef=(0,${reactNs}.useRef)(null);const dragRef=(0,${reactNs}.useRef)(!1);const[,setLangTick]=(0,${reactNs}.useState)(0);const[,setPermTick]=(0,${reactNs}.useState)(0);const[dragPct,setDragPct]=(0,${reactNs}.useState)(null);const count=Math.max(1,options.length);const foundIdx=options.findIndex(o=>o.id===selectedId);const selectedIndex=Math.max(0,foundIdx);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setLangTick(x=>x+1))},[]);(0,${reactNs}.useEffect)(()=>{const trig=document.querySelector("[data-composer-permissions-trigger]");if(!trig||typeof MutationObserver==="undefined")return;const obs=new MutationObserver(()=>setPermTick(x=>x+1));obs.observe(trig,{attributes:!0,childList:!0,characterData:!0,subtree:!0});return()=>obs.disconnect()},[]);if(count<2)return null;const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;const shortLbl=o=>{const id=String(o.id||o.label||"").toLowerCase();if(!zh)return o.label;if(id==="none"||id==="off")return"关";if(id==="minimal")return"极低";if(id==="low")return"低";if(id==="medium")return"中";if(id==="high")return"高";if(id==="xhigh")return"超高";if(id==="max"||id==="ultra")return"Max";return o.label};const activeOpt=options[selectedIndex]||options[0];const snapPct=Math.round(((selectedIndex+1)/count)*100);const minPct=(0.5/count)*100;const maxPct=((count-0.5)/count)*100;const snapThumbPct=Number((((selectedIndex+0.5)/count)*100).toFixed(2));const thumbPct=dragPct!==null?dragPct:snapThumbPct;const commit=idx=>{const opt=options[idx];if(!opt||disabled)return;if(opt.id!==selectedId)onPick(opt.id)};const fromClientX=cx=>{const rect=trackRef.current?.getBoundingClientRect();if(!rect||rect.width<=0)return{idx:selectedIndex,pct:snapThumbPct};const raw=Math.max(0,Math.min(1,(cx-rect.left)/rect.width));const idx=Math.min(count-1,Math.max(0,Math.floor(raw*count)));return{idx,pct:Math.max(minPct,Math.min(maxPct,raw*100))}};const permTrig=document.querySelector("[data-composer-permissions-trigger]");const curPermTxt=((permTrig?.getAttribute("aria-label")||permTrig?.textContent||"")).toLowerCase();const curPermId=/full|完全/.test(curPermTxt)?"full-access":/edit|编辑/.test(curPermTxt)?"auto-accept-edits":/supervised|ask|approval|监督|询问|审批/.test(curPermTxt)?"approval-required":"auto";const detents=[];for(let i=0;i<count;i++)detents.push(i);return(0,${jsxNs}.jsxs)("div",{"data-cosmic-effort-slider":"","data-mono-glass-effort":"true","data-quota-ui-managed":"true",className:disabled?"opacity-60":"",children:[(0,${jsxNs}.jsxs)("div",{"data-mono-eff-head":"",children:[(0,${jsxNs}.jsx)("span",{"data-mono-eff-lbl":"",children:zh?"推理强度":"Reasoning"}),(0,${jsxNs}.jsx)("span",{"data-mono-eff-val":"",children:shortLbl(activeOpt)+" · "+snapPct+"%"})]}),(0,${jsxNs}.jsxs)("div",{ref:trackRef,role:"slider",tabIndex:0,"aria-label":zh?"推理强度":"Reasoning effort","aria-valuemin":0,"aria-valuemax":count-1,"aria-valuenow":selectedIndex,"data-mono-slider-wrap":"","data-dragging":dragPct!==null?"true":"false",className:disabled?"pointer-events-none":"",onKeyDown:ev=>{if(disabled)return;if(ev.key==="ArrowLeft"||ev.key==="ArrowDown"){ev.preventDefault();commit(Math.max(0,selectedIndex-1))}else if(ev.key==="ArrowRight"||ev.key==="ArrowUp"){ev.preventDefault();commit(Math.min(count-1,selectedIndex+1))}},onPointerDown:ev=>{if(disabled||ev.button!==0)return;try{ev.currentTarget.setPointerCapture(ev.pointerId)}catch{}dragRef.current=!0;const{idx,pct}=fromClientX(ev.clientX);setDragPct(pct);commit(idx)},onPointerMove:ev=>{if(!dragRef.current||disabled)return;const{idx,pct}=fromClientX(ev.clientX);setDragPct(pct);commit(idx)},onPointerUp:ev=>{if(!dragRef.current)return;dragRef.current=!1;const{idx}=fromClientX(ev.clientX);setDragPct(null);commit(idx)},onPointerCancel:()=>{dragRef.current=!1;setDragPct(null)},children:[(0,${jsxNs}.jsxs)("div",{"data-mono-track":"",children:[(0,${jsxNs}.jsx)("div",{"data-mono-fill":"",style:{width:thumbPct+"%"}}),(0,${jsxNs}.jsx)("div",{"data-mono-detents":"",style:{gridTemplateColumns:"repeat("+count+",minmax(0,1fr))"},children:detents.map(i=>(0,${jsxNs}.jsx)("span",{},i))})]}),(0,${jsxNs}.jsxs)("div",{"data-lg-thumb":"",style:{left:thumbPct+"%"},"aria-hidden":!0,children:[(0,${jsxNs}.jsx)("span",{"data-lg-thumb-warp":""}),(0,${jsxNs}.jsx)("span",{"data-lg-thumb-sheen":""})]})]}),(0,${jsxNs}.jsx)("div",{"data-mono-steps":"",style:{gridTemplateColumns:"repeat("+count+",minmax(0,1fr))"},children:options.map((o,idx)=>(0,${jsxNs}.jsxs)("button",{type:"button",role:"radio","aria-checked":idx===selectedIndex,disabled,"data-effort-row":!0,"data-effort-level":!0,"data-passed":idx<=selectedIndex?"true":"false",tabIndex:idx===selectedIndex?0:-1,title:o.description||o.label,onClick:()=>commit(idx),children:[(0,${jsxNs}.jsx)("i",{"aria-hidden":!0}),(0,${jsxNs}.jsx)("span",{children:shortLbl(o)})]},o.id))}),(0,${jsxNs}.jsxs)("div",{"data-v9-perm-row":"",children:[(0,${jsxNs}.jsx)("span",{className:"shrink-0",children:zh?"权限":"Access"}),(0,${jsxNs}.jsx)("div",{"data-v9-perm-seg":"",role:"radiogroup",children:[{id:"full-access",zh:"完全",en:"Full",tz:"完全访问：免确认执行命令与编辑",te:"Full access: allow commands and edits without prompts"},{id:"auto",zh:"自动",en:"Auto",tz:"自动：常规操作由提供方自动批准",te:"Auto: provider approves routine actions"},{id:"auto-accept-edits",zh:"编辑",en:"Edits",tz:"自动接受编辑：自动批准文件编辑，其他操作仍询问",te:"Auto-accept edits: approve file edits, ask for other actions"},{id:"approval-required",zh:"审批",en:"Ask",tz:"受监督：执行命令和文件更改前均询问",te:"Supervised: ask before commands and file changes"}].map(pm=>{const active=pm.id===curPermId;return(0,${jsxNs}.jsx)("button",{type:"button","data-v9-perm-opt":"",role:"radio","aria-checked":active,title:zh?pm.tz:pm.te,onClick:ev=>{ev.stopPropagation();if(active)return;if(globalThis.__t3QuotaUi?.selectPermissionMode){globalThis.__t3QuotaUi.selectPermissionMode(pm.id,()=>setPermTick(x=>x+1));setTimeout(()=>setPermTick(x=>x+1),160)}else if(permTrig){permTrig.click()}},children:zh?pm.zh:pm.en},pm.id)})})]})]})}`;
+    const monoSliderFn = `function __T3EffortSlider({options,selectedId,disabled,onPick}){const trackRef=(0,${reactNs}.useRef)(null);const dragRef=(0,${reactNs}.useRef)(!1);const[,setLangTick]=(0,${reactNs}.useState)(0);const[,setPermTick]=(0,${reactNs}.useState)(0);const[dragPct,setDragPct]=(0,${reactNs}.useState)(null);const count=Math.max(1,options.length);const foundIdx=options.findIndex(o=>o.id===selectedId);const selectedIndex=Math.max(0,foundIdx);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setLangTick(x=>x+1))},[]);(0,${reactNs}.useEffect)(()=>{const trig=document.querySelector("[data-composer-permissions-trigger]");if(!trig||typeof MutationObserver==="undefined")return;const obs=new MutationObserver(()=>setPermTick(x=>x+1));obs.observe(trig,{attributes:!0,childList:!0,characterData:!0,subtree:!0});return()=>obs.disconnect()},[]);if(count<2)return null;const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;const shortLbl=o=>{const id=String(o.id||o.label||"").toLowerCase();if(!zh)return o.label;if(id==="none"||id==="off")return"关";if(id==="minimal")return"极低";if(id==="low")return"低";if(id==="medium")return"中";if(id==="high")return"高";if(id==="xhigh")return"超高";if(id==="max"||id==="ultra")return"Max";return o.label};const activeOpt=options[selectedIndex]||options[0];const snapPct=Math.round(((selectedIndex+1)/count)*100);const minPct=(0.5/count)*100;const maxPct=((count-0.5)/count)*100;const snapThumbPct=Number((((selectedIndex+0.5)/count)*100).toFixed(2));const thumbPct=dragPct!==null?dragPct:snapThumbPct;const commit=idx=>{const opt=options[idx];if(!opt||disabled)return;if(opt.id!==selectedId)onPick(opt.id)};const fromClientX=cx=>{const rect=trackRef.current?.getBoundingClientRect();if(!rect||rect.width<=0)return{idx:selectedIndex,pct:snapThumbPct};const raw=Math.max(0,Math.min(1,(cx-rect.left)/rect.width));const idx=Math.min(count-1,Math.max(0,Math.floor(raw*count)));return{idx,pct:Math.max(minPct,Math.min(maxPct,raw*100))}};const permTrig=document.querySelector("[data-composer-permissions-trigger]");const curPermTxt=((permTrig?.getAttribute("aria-label")||permTrig?.textContent||"")).toLowerCase();const curPermId=/full|完全/.test(curPermTxt)?"full-access":/edit|编辑/.test(curPermTxt)?"auto-accept-edits":/supervised|ask|approval|监督|询问|审批/.test(curPermTxt)?"approval-required":"auto";const permDefs=[{id:"full-access",zh:"完全",en:"Full",tz:"完全访问：免确认执行命令与编辑",te:"Full access: allow commands and edits without prompts"},{id:"auto",zh:"自动",en:"Auto",tz:"自动：常规操作由提供方自动批准",te:"Auto: provider approves routine actions"},{id:"auto-accept-edits",zh:"编辑",en:"Edits",tz:"自动接受编辑：自动批准文件编辑，其他操作仍询问",te:"Auto-accept edits: approve file edits, ask for other actions"},{id:"approval-required",zh:"审批",en:"Ask",tz:"受监督：执行命令和文件更改前均询问",te:"Supervised: ask before commands and file changes"}];const permIdx=Math.max(0,permDefs.findIndex(p=>p.id===curPermId));const detents=[];for(let i=0;i<count;i++)detents.push(i);return(0,${jsxNs}.jsxs)("div",{"data-cosmic-effort-slider":"","data-mono-glass-effort":"true","data-quota-ui-managed":"true",className:disabled?"opacity-60":"",children:[(0,${jsxNs}.jsxs)("div",{"data-mono-eff-head":"",children:[(0,${jsxNs}.jsx)("span",{"data-mono-eff-lbl":"",children:zh?"推理强度":"Reasoning"}),(0,${jsxNs}.jsx)("span",{"data-mono-eff-val":"",children:shortLbl(activeOpt)})]}),(0,${jsxNs}.jsxs)("div",{ref:trackRef,role:"slider",tabIndex:0,"aria-label":zh?"推理强度":"Reasoning effort","aria-valuemin":0,"aria-valuemax":count-1,"aria-valuenow":selectedIndex,"data-mono-slider-wrap":"","data-dragging":dragPct!==null?"true":"false",className:disabled?"pointer-events-none":"",onKeyDown:ev=>{if(disabled)return;if(ev.key==="ArrowLeft"||ev.key==="ArrowDown"){ev.preventDefault();commit(Math.max(0,selectedIndex-1))}else if(ev.key==="ArrowRight"||ev.key==="ArrowUp"){ev.preventDefault();commit(Math.min(count-1,selectedIndex+1))}},onPointerDown:ev=>{if(disabled||ev.button!==0)return;try{ev.currentTarget.setPointerCapture(ev.pointerId)}catch{}dragRef.current=!0;const{idx,pct}=fromClientX(ev.clientX);setDragPct(pct);commit(idx)},onPointerMove:ev=>{if(!dragRef.current||disabled)return;const{idx,pct}=fromClientX(ev.clientX);setDragPct(pct);commit(idx)},onPointerUp:ev=>{if(!dragRef.current)return;dragRef.current=!1;const{idx}=fromClientX(ev.clientX);setDragPct(null);commit(idx)},onPointerCancel:()=>{dragRef.current=!1;setDragPct(null)},children:[(0,${jsxNs}.jsxs)("div",{"data-mono-track":"",children:[(0,${jsxNs}.jsx)("div",{"data-mono-fill":"",style:{width:thumbPct+"%"}}),(0,${jsxNs}.jsx)("div",{"data-mono-detents":"",style:{gridTemplateColumns:"repeat("+count+",minmax(0,1fr))"},children:detents.map(i=>(0,${jsxNs}.jsx)("span",{},i))})]}),(0,${jsxNs}.jsxs)("div",{"data-lg-thumb":"",style:{left:thumbPct+"%"},"aria-hidden":!0,children:[(0,${jsxNs}.jsx)("span",{"data-lg-thumb-warp":""}),(0,${jsxNs}.jsx)("span",{"data-lg-thumb-sheen":""})]})]}),(0,${jsxNs}.jsx)("div",{"data-mono-steps":"",style:{gridTemplateColumns:"repeat("+count+",minmax(0,1fr))"},children:options.map((o,idx)=>(0,${jsxNs}.jsxs)("button",{type:"button",role:"radio","aria-checked":idx===selectedIndex,disabled,"data-effort-row":!0,"data-effort-level":!0,"data-passed":idx<=selectedIndex?"true":"false",tabIndex:idx===selectedIndex?0:-1,title:o.description||o.label,onClick:()=>commit(idx),children:[(0,${jsxNs}.jsx)("i",{"aria-hidden":!0}),(0,${jsxNs}.jsx)("span",{children:shortLbl(o)})]},o.id))}),(0,${jsxNs}.jsxs)("div",{"data-v9-perm-row":"",children:[(0,${jsxNs}.jsx)("span",{className:"shrink-0",children:zh?"权限":"Access"}),(0,${jsxNs}.jsx)("div",{"data-v9-perm-seg":"",role:"radiogroup",style:{"--perm-idx":permIdx},children:permDefs.map(pm=>{const active=pm.id===curPermId;return(0,${jsxNs}.jsx)("button",{type:"button","data-v9-perm-opt":"",role:"radio","aria-checked":active,title:zh?pm.tz:pm.te,onClick:ev=>{ev.stopPropagation();if(active)return;if(globalThis.__t3QuotaUi?.selectPermissionMode){globalThis.__t3QuotaUi.selectPermissionMode(pm.id,()=>setPermTick(x=>x+1));setTimeout(()=>setPermTick(x=>x+1),160)}else if(permTrig){permTrig.click()}},children:zh?pm.zh:pm.en},pm.id)})})]})]})}`;
 
     if (out.includes("function __T3EffortSlider(")) {
       out = out.replace(/function __T3EffortSlider\([\s\S]*?\}\n/, () => `${monoSliderFn}\n`);
@@ -3557,27 +3843,65 @@ export function patchChatTopbarBundle(src) {
   //    - Bottom Watch-Arc Telemetry Strip (Context bar + multi-provider Watch-Arc quota gauges)
   //    - Right Sidebar Context Breakdown & multi-provider 20-Cell LED Fuel Matrix
   if (jsxNs && !out.includes("function __T3ComposerTelemetryStrip(")) {
+    // Reuse the native settings subscription in both injected components. Older versions only show remaining.
+    const selector = out.match(/function ([\w$]+)\(([\w$]+)\)\{return \2\.usageLimitsShowUsed\}/)?.[1];
+    const settingsCall = selector && Array.from(out.matchAll(/=([\w$]+\(([\w$]+)\))(?=[,;])/g))
+      .find(match => match[2] === selector)?.[1];
     const watchArcHelpers = `const __T3_DIGITS=["0","1","2","3","4","5","6","7","8","9"];
+function __t3UseShowUsed(){return ${settingsCall || "false"}}
+function __t3QuotaFill(remaining,showUsed){return showUsed?100-remaining:remaining}
+function __t3QuotaDirection(zh,showUsed){return zh?(showUsed?"已用":"剩余"):(showUsed?"Used":"Left")}
+function __t3QuotaHint(g,zh,showUsed){
+  const parts=[__t3QuotaDirection(zh,showUsed)+" "+__t3QuotaFill(g.remaining,showUsed)+"%"];
+  if(g.tone==="danger"||g.tone==="warn")parts.push(zh?"额度偏低":"Low quota");
+  if(g.paceTone==="fast")parts.push(zh?"消耗偏快":"Fast pace");
+  if(g.paceHint)parts.push(g.paceHint);
+  return parts.join(" · ");
+}
 const __T3_LAST_QUOTA_CACHE=new Map();
 function __t3StabilizeQuotaProviders(list,nowMs){if(!Array.isArray(list))return[];const GRACE_MS=600000,tNow=Number.isFinite(nowMs)?nowMs:Date.now();return list.map((p,idx)=>{if(!p)return p;const key=p.instanceId||p.id||(String(p.driverKind||p.driver||p.provider||"p")+":"+idx);const hasW=Boolean(Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const hasG=Boolean(p.usageLimits?.geminiQuotaWindows?.length);const isFail=Boolean(p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");if(p.enabled===!1||p.auth?.status==="unauthenticated"||isFail){__T3_LAST_QUOTA_CACHE.delete(key);return p}if(hasW||hasG){__T3_LAST_QUOTA_CACHE.set(key,{usageLimits:p.usageLimits,savedAt:tNow});return p}const prev=__T3_LAST_QUOTA_CACHE.get(key);if(prev&&tNow-prev.savedAt<=GRACE_MS)return{...p,usageLimits:prev.usageLimits};return p})}
 function __T3RollNum({value,suffix=""}){if(value==null||value==="")return null;const s=typeof value==="number"&&Number.isFinite(value)?String(Math.round(value)):String(value),len=s.length;return(0,${jsxNs}.jsxs)("span",{className:"t3-roll-num","aria-label":s+suffix,children:[Array.from(s).map((ch,i)=>{const d=ch.charCodeAt(0)-48;return d>=0&&d<=9?(0,${jsxNs}.jsx)("span",{className:"t3-roll-col","aria-hidden":!0,children:(0,${jsxNs}.jsx)("span",{className:"t3-roll-strip",style:{transform:"translateY(-"+d*10+"%)"},children:__T3_DIGITS.map(n=>(0,${jsxNs}.jsx)("span",{className:"t3-roll-dig",children:n},n))})},"d"+(len-1-i)):(0,${jsxNs}.jsx)("span",{className:"t3-roll-ch","aria-hidden":!0,children:ch},"c"+i)}),suffix?(0,${jsxNs}.jsx)("span",{className:"t3-roll-sfx","aria-hidden":!0,children:suffix}):null]})}
-function __T3WatchArc({remaining,tone,paceTone,size=15}){const r=5.6,c=2*Math.PI*r,l=Math.max(0,Math.min(100,Number.isFinite(remaining)?remaining:0)),off=c*(1-l/100),ang=((l/100)*360-90)*(Math.PI/180),cx=8+r*Math.cos(ang),cy=8+r*Math.sin(ang);const stroke=tone==="danger"?"#ef4444":(tone==="warn"||paceTone==="fast")?"#f59e0b":paceTone==="good"?"#10b981":"currentColor";return(0,${jsxNs}.jsxs)("svg",{width:size,height:size,viewBox:"0 0 16 16",fill:"none","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:"currentColor",strokeWidth:"1.9",opacity:"0.16"}),l>0?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:stroke,strokeWidth:"1.9",strokeLinecap:"round",strokeDasharray:c,strokeDashoffset:off,transform:"rotate(-90 8 8)"}),(0,${jsxNs}.jsx)("circle",{cx:cx,cy:cy,r:"1.5",fill:"var(--background)",stroke:"var(--foreground)",strokeWidth:"0.95"})]}):null]})}
-function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking}){const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effProviders=__t3StabilizeQuotaProviders(live?live.providers:providers,now);const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const driverSeen={};for(const p of orderedProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");driverSeen[dk]=(driverSeen[dk]||0)+1;const idx=driverSeen[dk],total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return isWorking?(0,${jsxNs}.jsx)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":"true",style:{display:"none"}}):null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":isWorking?"true":"false",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn t3-tel-working-pill",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:"TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:g.remaining,tone:g.tone,paceTone:g.paceTone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:g.remaining,suffix:"%"})})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)("span",{children:"⚠"}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
-function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeModel,model,Fallback}=props;const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u==="function")u()}},[]);const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const stabProvs=__t3StabilizeQuotaProviders(providers,now);const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=stabProvs.filter(p=>hasWins(p)||p?.usageLimits?.geminiQuotaWindows?.length);const failProvs=stabProvs.filter(p=>isProbeFail(p)&&!p.usageLimits?.geminiQuotaWindows?.length).sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));if(allQuotaProvs.length===0&&failProvs.length===0)return Fallback?(0,${jsxNs}.jsx)(Fallback,{...props}):null;const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));const cells=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"usage","data-quota-ui-managed":"true",children:[orderedProvs.map((prov,pIdx)=>{const isCur=prov.instanceId===providerInstanceId;const mdl=isCur?(activeModel||model||null):null;const split=qApi?.splitSidebarWindows?.(prov,mdl,isCur?2:1);if(!split?.inline.length)return null;const provTitle=prov?.displayName||prov?.driver||"";const mdlShort=mdl?String(mdl).split("/").pop():"";const planLabel=prov?.auth?.label||"";const headerText=mdlShort?provTitle+" · "+mdlShort:provTitle;return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:headerText,children:headerText}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:planLabel||(zh?"完整面板":"Limits")})]}),split.inline.map(group=>(0,${jsxNs}.jsx)("div",{
+function __T3WatchArc({remaining,tone,size=15}){const r=5.6,c=2*Math.PI*r,l=Math.max(0,Math.min(100,Number.isFinite(remaining)?remaining:0)),off=c*(1-l/100),ang=((l/100)*360-90)*(Math.PI/180),cx=8+r*Math.cos(ang),cy=8+r*Math.sin(ang);const stroke=tone==="danger"?"#ef4444":tone==="warn"?"#f59e0b":"#10b981";return(0,${jsxNs}.jsxs)("svg",{width:size,height:size,viewBox:"0 0 16 16",fill:"none","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:"currentColor",strokeWidth:"1.9",opacity:"0.16"}),l>0?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:stroke,strokeWidth:"1.9",strokeLinecap:"round",strokeDasharray:c,strokeDashoffset:off,transform:"rotate(-90 8 8)"}),(0,${jsxNs}.jsx)("circle",{cx:cx,cy:cy,r:"1.5",fill:"var(--background)",stroke:"var(--foreground)",strokeWidth:"0.95"})]}):null]})}
+function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking}){const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effProviders=__t3StabilizeQuotaProviders(live?live.providers:providers,now);const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const stableIdxMap=new Map();for(const p of allQuotaProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1;stableIdxMap.set(p,driverTotals[dk])}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const idx=stableIdxMap.get(p)||1,total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return isWorking?(0,${jsxNs}.jsx)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":"true",style:{display:"none"}}):null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":isWorking?"true":"false",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn t3-tel-working-pill",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:"TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.length?(0,${jsxNs}.jsx)("span",{className:"t3-tel-direction",children:__t3QuotaDirection(zh,showUsed)}):null,provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const fill=__t3QuotaFill(g.remaining,showUsed);const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",title:displayTag+" · "+__t3QuotaHint(g,zh,showUsed),children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:fill,tone:g.tone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)("span",{children:"⚠"}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
+function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeModel,model,Fallback}=props;const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u==="function")u()}},[]);const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const stabProvs=__t3StabilizeQuotaProviders(providers,now);const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=stabProvs.filter(p=>hasWins(p)||p?.usageLimits?.geminiQuotaWindows?.length);const failProvs=stabProvs.filter(p=>isProbeFail(p)&&!p.usageLimits?.geminiQuotaWindows?.length).sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));if(allQuotaProvs.length===0&&failProvs.length===0)return Fallback?(0,${jsxNs}.jsx)(Fallback,{...props}):null;const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));const cells=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"usage","data-quota-ui-managed":"true",children:[orderedProvs.map((prov,pIdx)=>{const isCur=prov.instanceId===providerInstanceId;const mdl=isCur?(activeModel||model||null):null;const split=qApi?.splitSidebarWindows?.(prov,mdl,isCur?2:1);if(!split?.inline.length)return null;const provTitle=prov?.displayName||prov?.driver||"";const mdlShort=mdl?String(mdl).split("/").pop():"";const planLabel=prov?.auth?.label||"";const headerText=mdlShort?provTitle+" · "+mdlShort:provTitle;return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:headerText,children:headerText}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:planLabel||(zh?"完整面板":"Limits")})]}),split.inline.map(group=>(0,${jsxNs}.jsx)("div",{
   className:"t3-tel-card",
-  children:group.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),used:Math.round(w.usedPercent),resetsInMs:null,timeRemaining:null,tone:"ok",paceTone:"neutral"};const ledCls=g.tone==="danger"?"t3-tel-led-danger":(g.tone==="warn"||g.paceTone==="fast")?"t3-tel-led-warn":g.paceTone==="good"?"t3-tel-led-ok":"t3-tel-led-neutral";const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);const resetTxt=g.resetsInMs!==null&&g.resetsInMs>0?(zh?(qApi.fmtDurLong(g.resetsInMs)+"后重置"):("resets in "+qApi.fmtDurLong(g.resetsInMs))):(zh?("已用 "+g.used+"%"):(g.used+"% used"));return(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsxs)("div",{className:"flex min-w-0 items-center gap-1.5",children:[(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:g.remaining,tone:g.tone,paceTone:g.paceTone,size:18}),(0,${jsxNs}.jsx)("span",{className:"truncate text-xs font-medium text-foreground",children:lbl})]}),(0,${jsxNs}.jsx)("span",{className:"shrink-0 font-mono text-sm font-semibold "+(g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"text-foreground"),children:(0,${jsxNs}.jsx)(__T3RollNum,{value:g.remaining,suffix:"%"})})]}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-led-row","aria-hidden":!0,children:cells.map(i=>{const th=i*5,full=g.remaining>=th+5,half=!full&&g.remaining>th;return(0,${jsxNs}.jsx)("span",{className:"t3-tel-led-cell"+(full?" "+ledCls:half?" "+ledCls+" t3-tel-led-half":""),style:{"--led-i":i}},i)})}),g.timeRemaining!==null&&group!==prov.usageLimits.geminiQuotaWindows?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-pace-track","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-bg"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-fill",style:{width:g.timeRemaining+"%"}}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-needle",style:{left:g.timeRemaining+"%"}})]}):null,(0,${jsxNs}.jsx)("div",{className:"flex items-center justify-between gap-2 text-2xs text-muted-foreground",children:(0,${jsxNs}.jsx)("span",{className:"truncate",children:resetTxt})})]},w.id||lbl)})
-},group[0].id)),split.sibling.length>0?(0,${jsxNs}.jsxs)("div",{className:"mt-1 flex flex-col gap-1.5",children:[(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:zh?"其他模型配额池":"Other model pools"}),split.sibling.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok"};const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-sib-row",children:[(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",title:lbl,children:lbl}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-sib-bar",children:(0,${jsxNs}.jsx)("span",{style:{display:"block",height:"100%",borderRadius:"999px",width:Math.max(0,Math.min(100,g.remaining))+"%",background:g.tone==="danger"?"#ef4444":g.tone==="warn"?"#f59e0b":"color-mix(in oklab, var(--foreground) 72%, transparent)"}})}),(0,${jsxNs}.jsx)("span",{className:"text-right font-mono font-medium text-foreground",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:g.remaining,suffix:"%"})})]},w.id||lbl)})]}):null]},prov.instanceId||prov.id||pIdx)}),failProvs.map((prov,pIdx)=>{const provTitle=prov?.displayName||prov?.driver||"";const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(prov.usageLimits?.unavailable,zh):{title:zh?"配额查询失败":"Quota probe failed",detail:String(prov.usageLimits?.unavailable?.message||"")};return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:provTitle,children:provTitle}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:zh?"完整面板":"Limits"})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-diag-card",children:[(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-title",children:"⚠ "+diag.title}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-detail",children:diag.detail})]})]},"fail:"+(prov.instanceId||prov.id||pIdx))})]})}
-function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setTick]=(0,${reactNs}.useState)(0);const refKey=environmentId&&threadId?environmentId+"::"+threadId:"";(0,${reactNs}.useEffect)(()=>{const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeTelemetry?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const tel=qApi?.getThreadTelemetry?.(environmentId,threadId)||null;const avgTps=tel?.sessionAvgGenerationTps??null;if(!usage&&avgTps===null)return null;const zh=qApi?qApi.isZh():!0;const cs=usage?(qApi?.computeContextSplit?qApi.computeContextSplit(usage,tel):{maxTok:usage.maxTokens>0?usage.maxTokens:null,usedTok:usage.usedTokens||0,usedPct:null,lt:null,cachedTok:0,uncachedTok:usage.usedTokens||0,bufTok:0,freeTok:null,pct:()=>0,fmtPct:()=>""}):null;const maxTok=cs?cs.maxTok:null,usedTok=cs?cs.usedTok:0,usedPct=cs?cs.usedPct:null,lt=cs?cs.lt:(tel?.latestWithCache||tel?.latest||null),cachedTok=cs?cs.cachedTok:0,uncachedTok=cs?cs.uncachedTok:0,bufTok=cs?cs.bufTok:0,freeTok=cs?cs.freeTok:null,pct=cs?cs.pct:()=>0,fmtPct=cs?cs.fmtPct:()=>"";const cachePct=tel?.sessionCacheHitPercent??lt?.cacheHitPercent??null;const latestMiss=lt&&lt.cacheHitPercent!==null?Math.max(0,Math.round(100-lt.cacheHitPercent)):null;const fmtNum=v=>qApi?.fmtTpsNum?qApi.fmtTpsNum(v):(Number.isFinite(v)&&v>0?(v>=10?String(Math.round(v)):v.toFixed(1)):"");const avgTpsNum=avgTps!==null?fmtNum(avgTps):"";const speedTurns=tel?.sessionSpeedTurnCount||0;const latestSpeedTps=tel?.latestWithSpeed?.generationTps??null;const latestTpsNum=latestSpeedTps!==null?fmtNum(latestSpeedTps):"";const minTpsNum=tel?.sessionMinGenerationTps!=null?fmtNum(tel.sessionMinGenerationTps):"";const maxTpsNum=tel?.sessionMaxGenerationTps!=null?fmtNum(tel.sessionMaxGenerationTps):"";const showRange=Boolean(speedTurns>=2&&minTpsNum&&maxTpsNum&&minTpsNum!==maxTpsNum);const avgE2eTps=tel?.sessionAvgEndToEndTps??null;const e2eTpsNum=avgE2eTps!==null?fmtNum(avgE2eTps):"";const showE2e=Boolean(e2eTpsNum&&avgTps!==null&&Math.abs(avgTps-avgE2eTps)>=1);const avgTtftStr=tel?.sessionAvgTtftMs!=null?(qApi?.fmtDurationMs?.(tel.sessionAvgTtftMs)||""):"";const outShort=qApi?.fmtCompactTok?.(tel?.sessionTotalOutputTokens||0,!0)||"0";const genDurShort=qApi?.fmtDurationMs?.(tel?.sessionTotalGenMs||0)||"0s";const turnCount=tel?.turnCount||0;const toolCallCount=tel?.toolCallCount||0;const skillCount=tel?.skillCount||0;const hasSpeedRows=Boolean((speedTurns>=2&&latestTpsNum)||showRange||showE2e||avgTtftStr);const speedSeries=Array.isArray(tel?.sessionSpeedSeries)?tel.sessionSpeedSeries:[];const sparkPeak=speedSeries.length>=2?Math.max(1,...speedSeries.map(x=>x.tps||0)):1;const footTxt=avgTpsNum?(turnCount>0||skillCount>0?(zh?[turnCount>0?turnCount+" 轮对话":null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" 次有效生成":null,skillCount>0?skillCount+" 个技能":null].filter(Boolean).join(" · "):[turnCount>0?turnCount+(turnCount===1?" turn":" turns"):null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" gens":null,skillCount>0?skillCount+(skillCount===1?" skill":" skills"):null].filter(Boolean).join(" · ")):""):(tel&&(turnCount>0||toolCallCount>0)?(zh?(turnCount+" 轮对话 · "+toolCallCount+" 次工具"+(skillCount>0?" · "+skillCount+" 个技能":"")):(turnCount+" turns · "+toolCallCount+" tools"+(skillCount>0?" · "+skillCount+" skills":""))):"");const rows=usage?[cachedTok>0?{cls:"t3-tel-ctx-seg-cached",lbl:zh?"已缓存上下文":"Cached context",val:qApi?.fmtCompactTok?.(cachedTok,!0),p:fmtPct(cachedTok)}:null,uncachedTok>0?{cls:"t3-tel-ctx-seg-uncached",lbl:zh?"未缓存上下文":"Uncached context",val:qApi?.fmtCompactTok?.(uncachedTok,!0),p:fmtPct(uncachedTok)}:null,bufTok>0?{cls:"t3-tel-ctx-seg-buf",lbl:zh?"自动压缩缓冲":"Autocompact buffer",val:qApi?.fmtCompactTok?.(bufTok,!0),p:fmtPct(bufTok)}:null,freeTok!==null?{cls:"",lbl:zh?"剩余空间":"Free space",val:qApi?.fmtCompactTok?.(freeTok,!0),p:fmtPct(freeTok)}:null].filter(Boolean):[];return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"context","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("div",{className:"flex items-center justify-between gap-2",children:(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:usage?(zh?"上下文":"Context"):(zh?"会话速度":"Session speed")})}),usage?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-baseline justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-sm font-semibold "+(usedPct>=90?"t3-q-danger":usedPct>=80?"t3-q-warn":"text-foreground"),children:usedPct!==null?(zh?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:["已用 ",(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})]}):(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})," used"]})):(qApi?.fmtCompactTok?.(usedTok,!0)||"0")}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-xs text-muted-foreground",children:(qApi?.fmtCompactTok?.(usedTok,!0)||"0")+(maxTok?" / "+(qApi?.fmtCompactTok?.(maxTok,!0)||""):"")})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-bar",children:[cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:pct(cachedTok)+"%"}}):null,uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:pct(uncachedTok)+"%"}}):null,bufTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-buf",style:{width:pct(bufTok)+"%",marginLeft:"auto"}}):null]}),(0,${jsxNs}.jsx)("div",{className:"flex flex-col gap-1",children:rows.map((r,idx)=>(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-dot "+r.cls,style:r.cls?void 0:{background:"color-mix(in oklab, var(--foreground) 16%, transparent)"}}),(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",children:r.lbl}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-foreground font-medium",children:r.val}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-muted-foreground text-right",children:r.p})]},idx))})]}):null,cachePct!==null?(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 pt-0.5 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:zh?"提示词缓存":"Prompt cache"}),(0,${jsxNs}.jsxs)("span",{className:"font-mono text-2xs",children:[latestMiss!==null?(0,${jsxNs}.jsx)("span",{style:{color:"#f59e0b"},children:latestMiss+(zh?"% 未命中":"% miss")}):null,latestMiss!==null?(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground/50",children:" · "}):null,(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:(zh?"平均 ":"avg ")+Math.round(cachePct)+"%"})]})]}):null,avgTpsNum?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-head","data-thread-details-metric":"avg-tps",children:[(0,${jsxNs}.jsx)("span",{className:"text-muted-foreground",children:zh?"平均速度":"Avg speed"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-val inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums",children:[speedSeries.length>=2?(0,${jsxNs}.jsx)("span",{className:"t3-tel-spark","aria-hidden":!0,children:speedSeries.map((pt,idx)=>(0,${jsxNs}.jsx)("span",{className:"t3-tel-spark-bar"+(idx===speedSeries.length-1?" is-latest":""),style:{height:Math.max(38,Math.min(100,Math.round(((pt.tps||0)/sparkPeak)*100)))+"%"}},idx))}):null,(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-num-wrap inline-flex items-center",children:[(0,${jsxNs}.jsx)("span",{className:"text-foreground font-semibold",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:avgTpsNum})}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-unit",children:"tok/s"})]})]})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-speed-detail","data-thread-details-metric":"avg-tps-detail",children:[hasSpeedRows?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-list",children:[speedTurns>=2&&latestTpsNum?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"最近一轮":"Latest turn"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[latestTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showRange?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"速度区间":"Range"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[minTpsNum+"–"+maxTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showE2e?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"端到端均速":"End-to-end avg"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[e2eTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,avgTtftStr?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",title:zh?"平均首字延迟 (TTFT)":"Average Time To First Token (TTFT)",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"首字延迟":"Avg TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-v",children:avgTtftStr})]}):null]}):null,(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-grid"+(hasSpeedRows?" has-top-border":""),children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"累计输出":"Output"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[outShort,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:"tok"})]})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"生成耗时":"Gen time"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-v",children:genDurShort})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:toolCallCount>0?(zh?"工具调用":"Tools"):(zh?"有效生成":"Turns")}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[toolCallCount>0?toolCallCount:speedTurns,zh?(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:toolCallCount>0?"次":"轮"}):null]})]})]})]})]}):null,footTxt?(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:footTxt}):null]})}`;
+  children:group.map(w=>{
+    const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),timeRemaining:null,tone:"ok"};
+    const fill=__t3QuotaFill(g.remaining,showUsed);
+    const ledCls=g.tone==="danger"?"t3-tel-led-danger":g.tone==="warn"?"t3-tel-led-warn":"t3-tel-led-ok";
+    const lbl=qApi?.translateWindowLabel?.(w.label||w.kind||w.id||"")||w.label||w.id;
+    const resetTxt=g.resetsInMs>0?(zh?qApi.fmtDurLong(g.resetsInMs)+"后重置":"Resets in "+qApi.fmtDurLong(g.resetsInMs)):"";
+    const dir=__t3QuotaDirection(zh,showUsed);
+    const marker=g.timeRemaining!==null&&group!==prov.usageLimits.geminiQuotaWindows?__t3QuotaFill(g.timeRemaining,showUsed):null;
+    const hint=__t3QuotaHint(g,zh,showUsed)+(marker===null?"":(zh?(showUsed?" · 时间已过 ":" · 时间剩余 "):(showUsed?" · Time elapsed ":" · Time left "))+marker+"%");
+    return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-window",title:hint,children:[
+      (0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[
+        (0,${jsxNs}.jsxs)("div",{className:"flex min-w-0 items-center gap-1.5",children:[
+          (0,${jsxNs}.jsx)(__T3WatchArc,{remaining:fill,tone:g.tone,size:18}),
+          (0,${jsxNs}.jsx)("span",{className:"truncate text-xs font-medium text-foreground",children:lbl})]}),
+        (0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1.5 shrink-0 font-mono text-sm font-semibold "+(g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"text-foreground"),children:[
+          (0,${jsxNs}.jsx)("span",{className:"t3-tel-direction",children:dir}),
+          (0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})]})]}),
+      (0,${jsxNs}.jsxs)("div",{className:"t3-tel-led-row","aria-hidden":!0,children:[
+        cells.map(i=>{const th=i*5,full=fill>=th+5,half=!full&&fill>th;return(0,${jsxNs}.jsx)("span",{className:"t3-tel-led-cell"+(full?" "+ledCls:half?" "+ledCls+" t3-tel-led-half":""),style:{"--led-i":i}},i)}),
+        marker!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-pace-needle",style:{left:marker+"%"}}):null]}),
+      (0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-2xs text-muted-foreground",children:[
+        (0,${jsxNs}.jsx)("span",{className:"truncate",children:resetTxt}),
+        g.paceTone==="fast"?(0,${jsxNs}.jsx)("span",{className:"t3-tel-rate",children:zh?"消耗偏快":"Fast pace"}):null]})
+    ]},w.id||lbl)
+  })
+},group[0].id)),split.sibling.length>0?(0,${jsxNs}.jsxs)("div",{className:"mt-1 flex flex-col gap-1.5",children:[(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:zh?"其他模型配额池":"Other model pools"}),split.sibling.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok"};const fill=__t3QuotaFill(g.remaining,showUsed);const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-sib-row",title:__t3QuotaHint(g,zh,showUsed),children:[(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",title:lbl,children:lbl}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-sib-bar",children:(0,${jsxNs}.jsx)("span",{style:{display:"block",height:"100%",borderRadius:"999px",width:Math.max(0,Math.min(100,fill))+"%",background:g.tone==="danger"?"#ef4444":g.tone==="warn"?"#f59e0b":"color-mix(in oklab, var(--foreground) 72%, transparent)"}})}),(0,${jsxNs}.jsx)("span",{className:"text-right font-mono font-medium text-foreground",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||lbl)})]}):null]},prov.instanceId||prov.id||pIdx)}),failProvs.map((prov,pIdx)=>{const provTitle=prov?.displayName||prov?.driver||"";const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(prov.usageLimits?.unavailable,zh):{title:zh?"配额查询失败":"Quota probe failed",detail:String(prov.usageLimits?.unavailable?.message||"")};return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:provTitle,children:provTitle}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:zh?"完整面板":"Limits"})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-diag-card",children:[(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-title",children:"⚠ "+diag.title}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-detail",children:diag.detail})]})]},"fail:"+(prov.instanceId||prov.id||pIdx))})]})}
+function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setTick]=(0,${reactNs}.useState)(0);const refKey=environmentId&&threadId?environmentId+"::"+threadId:"";(0,${reactNs}.useEffect)(()=>{const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeTelemetry?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const tel=qApi?.getThreadTelemetry?.(environmentId,threadId)||null;const avgTps=tel?.sessionAvgGenerationTps??null;if(!usage&&avgTps===null)return null;const zh=qApi?qApi.isZh():!0;const cs=usage?(qApi?.computeContextSplit?qApi.computeContextSplit(usage,tel):{maxTok:usage.maxTokens>0?usage.maxTokens:null,usedTok:usage.usedTokens||0,usedPct:null,lt:null,cachedTok:0,uncachedTok:usage.usedTokens||0,bufTok:0,freeTok:null,pct:()=>0,fmtPct:()=>""}):null;const maxTok=cs?cs.maxTok:null,usedTok=cs?cs.usedTok:0,usedPct=cs?cs.usedPct:null,lt=cs?cs.lt:(tel?.latestWithCache||tel?.latest||null),cachedTok=cs?cs.cachedTok:0,uncachedTok=cs?cs.uncachedTok:0,bufTok=cs?cs.bufTok:0,freeTok=cs?cs.freeTok:null,pct=cs?cs.pct:()=>0,fmtPct=cs?cs.fmtPct:()=>"";const cachePct=tel?.sessionCacheHitPercent??lt?.cacheHitPercent??null;const latestMiss=lt&&lt.cacheHitPercent!==null?Math.max(0,Math.round(100-lt.cacheHitPercent)):null;const fmtNum=v=>qApi?.fmtTpsNum?qApi.fmtTpsNum(v):(Number.isFinite(v)&&v>0?(v>=10?String(Math.round(v)):v.toFixed(1)):"");const avgTpsNum=avgTps!==null?fmtNum(avgTps):"";const speedTurns=tel?.sessionSpeedTurnCount||0;const latestSpeedTps=tel?.latestWithSpeed?.generationTps??null;const latestTpsNum=latestSpeedTps!==null?fmtNum(latestSpeedTps):"";const minTpsNum=tel?.sessionMinGenerationTps!=null?fmtNum(tel.sessionMinGenerationTps):"";const maxTpsNum=tel?.sessionMaxGenerationTps!=null?fmtNum(tel.sessionMaxGenerationTps):"";const showRange=Boolean(speedTurns>=2&&minTpsNum&&maxTpsNum&&minTpsNum!==maxTpsNum);const avgE2eTps=tel?.sessionAvgEndToEndTps??null;const e2eTpsNum=avgE2eTps!==null?fmtNum(avgE2eTps):"";const showE2e=Boolean(e2eTpsNum&&avgTps!==null&&Math.abs(avgTps-avgE2eTps)>=1);const avgTtftStr=tel?.sessionAvgTtftMs!=null?(qApi?.fmtDurationMs?.(tel.sessionAvgTtftMs)||""):"";const outShort=qApi?.fmtCompactTok?.(tel?.sessionTotalOutputTokens||0,!0)||"0";const genDurShort=qApi?.fmtDurationMs?.(tel?.sessionTotalGenMs||0)||"0s";const turnCount=tel?.turnCount||0;const toolCallCount=tel?.toolCallCount||0;const skillCount=tel?.skillCount||0;const hasSpeedRows=Boolean((speedTurns>=2&&latestTpsNum)||showRange||showE2e||avgTtftStr);const speedSeries=Array.isArray(tel?.sessionSpeedSeries)?tel.sessionSpeedSeries:[];const sparkPeak=speedSeries.length>=2?Math.max(1,...speedSeries.map(x=>x.tps||0)):1;const footTxt=avgTpsNum?(turnCount>0||skillCount>0?(zh?[turnCount>0?turnCount+" 轮对话":null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" 次有效生成":null,skillCount>0?skillCount+" 个技能":null].filter(Boolean).join(" · "):[turnCount>0?turnCount+(turnCount===1?" turn":" turns"):null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" gens":null,skillCount>0?skillCount+(skillCount===1?" skill":" skills"):null].filter(Boolean).join(" · ")):""):(tel&&(turnCount>0||toolCallCount>0)?(zh?(turnCount+" 轮对话 · "+toolCallCount+" 次工具"+(skillCount>0?" · "+skillCount+" 个技能":"")):(turnCount+" turns · "+toolCallCount+" tools"+(skillCount>0?" · "+skillCount+" skills":""))):"");const rows=usage?[cachedTok>0?{cls:"t3-tel-ctx-seg-cached",lbl:zh?"已缓存上下文":"Cached context",val:qApi?.fmtCompactTok?.(cachedTok,!0),p:fmtPct(cachedTok)}:null,uncachedTok>0?{cls:"t3-tel-ctx-seg-uncached",lbl:zh?"未缓存上下文":"Uncached context",val:qApi?.fmtCompactTok?.(uncachedTok,!0),p:fmtPct(uncachedTok)}:null,bufTok>0?{cls:"t3-tel-ctx-seg-buf",lbl:zh?"自动压缩缓冲":"Autocompact buffer",val:qApi?.fmtCompactTok?.(bufTok,!0),p:fmtPct(bufTok)}:null,freeTok!==null?{cls:"",lbl:zh?"剩余空间":"Free space",val:qApi?.fmtCompactTok?.(freeTok,!0),p:fmtPct(freeTok)}:null].filter(Boolean):[];return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"context","data-quota-ui-managed":"true",children:[usage?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-ctx-card",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"上下文":"Context"}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-2xs text-muted-foreground",children:(qApi?.fmtCompactTok?.(usedTok,!0)||"0")+(maxTok?" / "+(qApi?.fmtCompactTok?.(maxTok,!0)||""):"")})]}),(0,${jsxNs}.jsxs)("div",{className:"flex items-baseline justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-big-pct "+(usedPct>=90?"t3-q-danger":usedPct>=80?"t3-q-warn":"text-foreground"),children:usedPct!==null?(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"}):(qApi?.fmtCompactTok?.(usedTok,!0)||"0")}),cachePct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-cache-pill",title:latestMiss!==null?(latestMiss+(zh?"% 未命中":"% miss")):void 0,children:(zh?"命中 ":"Hit ")+Math.round(cachePct)+"%"}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-bar",children:[cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:pct(cachedTok)+"%"}}):null,uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:pct(uncachedTok)+"%"}}):null,bufTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-buf",style:{width:pct(bufTok)+"%",marginLeft:"auto"}}):null]}),(0,${jsxNs}.jsx)("div",{className:"flex flex-col gap-1",children:rows.map((r,idx)=>(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-dot "+r.cls,style:r.cls?void 0:{background:"color-mix(in oklab, var(--foreground) 16%, transparent)"}}),(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",children:r.lbl}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-foreground font-medium",children:r.val}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-muted-foreground text-right",children:r.p})]},idx))})]}):null,avgTpsNum?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-speed-card",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-head","data-thread-details-metric":"avg-tps",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"平均速度":"Avg speed"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-val inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums",children:[speedSeries.length>=2?(0,${jsxNs}.jsx)("span",{className:"t3-tel-spark","aria-hidden":!0,children:speedSeries.map((pt,idx)=>(0,${jsxNs}.jsx)("span",{className:"t3-tel-spark-bar"+(idx===speedSeries.length-1?" is-latest":""),style:{height:Math.max(38,Math.min(100,Math.round(((pt.tps||0)/sparkPeak)*100)))+"%"}},idx))}):null,(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-num-wrap inline-flex items-center",children:[(0,${jsxNs}.jsx)("span",{className:"text-foreground font-semibold t3-tel-speed-big",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:avgTpsNum})}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-unit",children:"tok/s"})]})]})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail","data-thread-details-metric":"avg-tps-detail",children:[hasSpeedRows?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-list",children:[speedTurns>=2&&latestTpsNum?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"最近一轮":"Latest turn"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[latestTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showRange?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"速度区间":"Range"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[minTpsNum+"–"+maxTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showE2e?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"端到端均速":"End-to-end avg"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[e2eTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,avgTtftStr?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",title:zh?"平均首字延迟 (TTFT)":"Average Time To First Token (TTFT)",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"首字延迟":"Avg TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-v",children:avgTtftStr})]}):null]}):null,(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-grid"+(hasSpeedRows?" has-top-border":""),children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"累计输出":"Output"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[outShort,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:"tok"})]})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"生成耗时":"Gen time"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-v",children:genDurShort})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:toolCallCount>0?(zh?"工具调用":"Tools"):(zh?"有效生成":"Turns")}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[toolCallCount>0?toolCallCount:speedTurns,zh?(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:toolCallCount>0?"次":"轮"}):null]})]})]})]})]}):null,footTxt?(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80 px-1",children:footTxt}):null]})}`;
 
     const rzHeadMatch = out.match(
       /([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.memo\)\(function\(([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),[\s\S]{0,120}?\{composerDraftTarget:[A-Za-z0-9_$]+,[\s\S]{0,300}?routeThreadRef:([A-Za-z0-9_$]+),[\s\S]{0,300}?activeThread:([A-Za-z0-9_$]+),activeThreadRuns:([A-Za-z0-9_$]+),[\s\S]{0,220}?phase:([A-Za-z0-9_$]+),/,
     );
     const formEndMatch =
       out.match(
-        /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+\.Main,[\s\S]{0,650}?\}\)\}\)\}\))(\]\}\)\}\);)/,
+        /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+\.Main,[\s\S]{0,650}?\}\)\}\)\}\))(\]\}\)(?:\}\);|,))/,
       ) ||
       out.match(
-        /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{"data-chat-composer-main-surface":[`"']true[`"'],[\s\S]{0,950}?\}\)\}\)\}\))(\]\}\)\}\);)/,
+        /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{"data-chat-composer-main-surface":[`"']true[`"'],[\s\S]{0,1150}?\}\)\}\)\}\))(\]\}\)(?:\}\);|,))/,
       );
     const threadDetailMatch = out.match(/activeThreadRuns:([A-Za-z0-9_$]+)\?\.runs\?\?/);
     const usageObjMatch = out.match(
@@ -3639,6 +3963,208 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
     }
   }
 
+  return out;
+}
+
+// The timeline and composer share these insets. Keep native collision handling while a preview is floating.
+export function patchChatLaneBundle(src) {
+  return src.replace(
+    /(\{container:([\w$]+),preview:([\w$]+),padding:([\w$]+)[^{}]{1,220}?,detailsCard:([\w$]+)=null,[^{}]{0,90}\}\)\{let [^;{}]{1,100}?,[\w$]+=)\5\?\5\.left-32:\2\.width-\4(,([\w$]+)=Math\.max\(0,Math\.min\([^)]{1,60}\)\),[\w$]+=)\(\2\.width-\7\)\/2/,
+    (_, start, canvas, preview, padding, card, middle, width) =>
+      start + `${card}?${card}.left-(${preview}?32:${padding}):${canvas}.width-${padding}` +
+      middle + `((${card}&&!${preview}?${card}.left:${canvas}.width)-${width})/2`,
+  );
+}
+
+// Project Focus Sidebar (default ON for v0.1.16+): default boringSidebarEnabled to true & expose native settings updater
+export function patchSidebarFocusSettingsBundle(src) {
+  let out = src;
+  if (out.includes("boringSidebarEnabled:")) {
+    out = out.replace(
+      /(boringSidebarEnabled:[A-Za-z0-9_$]+\.pipe\([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\()!1(\)\)\))/g,
+      "$1!0$2",
+    );
+  }
+  if (!out.includes("__t3NativeUpdateSettings") && out.includes("persist failed")) {
+    out = out.replace(
+      /(function ([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\)\{let [A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==`ready`\|\|[A-Za-z0-9_$]+>0;[\s\S]{0,420}?persist failed[\s\S]{0,80}?\}\)\}\)\})/,
+      (_, fnDef, fnName) => `${fnDef}globalThis.__t3NativeUpdateSettings=${fnName};`,
+    );
+  }
+  return out;
+}
+
+// Project Focus Sidebar UI (v0.1.16+): compact Glass focus strip (All / Live / Groups + Collapse All + Project/Stream switcher)
+export function patchSidebarFocusBundle(src) {
+  if (src.includes("__T3SidebarFocusBar")) return src;
+  let out = src;
+
+  const boringSel = out.match(/function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{return \2\.boringSidebarEnabled\}/)?.[1];
+  const boringVar = boringSel
+    ? out.match(new RegExp(`([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\\(${boringSel.replace(/\$/g, "\\$")}\\)`))?.[1]
+    : null;
+  const searchStateMatch = out.match(
+    /(\[([A-Za-z0-9_$]+),[A-Za-z0-9_$]+\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(``\),\[[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\]=\(0,\3\.useState\)\(null\))/,
+  );
+  const sidebarVarsMatch = out.match(
+    /\{pinnedThreads:([A-Za-z0-9_$]+),draggableThreadKeys:[A-Za-z0-9_$]+,activeThreads:([A-Za-z0-9_$]+),workingThreads:([A-Za-z0-9_$]+),[\s\S]{0,360}?projectFolders:([A-Za-z0-9_$]+),toggleProjectFolder:([A-Za-z0-9_$]+),toggleProjectFolderShowAll:[A-Za-z0-9_$]+,[\s\S]{0,260}?threadByKey:([A-Za-z0-9_$]+),[\s\S]{0,160}?sectionByThreadKey:([A-Za-z0-9_$]+),/,
+  );
+  const groupOutlinesVar = out.match(/\{outlines:[A-Za-z0-9_$]+,groupOutlines:([A-Za-z0-9_$]+),groupOutlinesByGroup:/)?.[1];
+  const workingFn = out.match(/&&![A-Za-z0-9_$]+\.group&&([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+\)\?`working`:`active`/)?.[1];
+  const statusFn = out.match(/[?=]([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+\.map\([A-Za-z0-9_$]+=>\(\{\.\.\.[A-Za-z0-9_$]+,lastVisitedAt:/)?.[1];
+  const keyFn = out.match(/orderedThreadKeys:[A-Za-z0-9_$]+\.map\(([A-Za-z0-9_$]+)\),threadByKey:/)?.[1];
+  const fixedHdrMatch = out.match(
+    /fixedHeader:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{className:`z-\[1\]`,children:(\(0,\1\.jsx\)\([A-Za-z0-9_$]+,\{hasProjects:[^}]+?,isSearching:([A-Za-z0-9_$]+),[^}]+?\}\))\}\)/,
+  );
+  const loopMatch = out.match(
+    /(for\(let [A-Za-z0-9_$]+ of [A-Za-z0-9_$]+\.threads\)([A-Za-z0-9_$]+)\.push\(([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,`active`,[A-Za-z0-9_$]+\)\)[\s\S]{0,3200}?settled-placeholder`\)\)\})return \2\}\)\(\),/,
+  );
+
+  if (
+    !boringVar ||
+    !searchStateMatch ||
+    !sidebarVarsMatch ||
+    !groupOutlinesVar ||
+    !workingFn ||
+    !statusFn ||
+    !keyFn ||
+    !fixedHdrMatch ||
+    !loopMatch
+  ) {
+    return src;
+  }
+
+  const reactNs = searchStateMatch[3];
+  const [, pinnedVar, activeVar, workingVar, foldersVar, toggleFolderFn, , sectionByKeyVar] = sidebarVarsMatch;
+  const [fixedHdrFull, jsxNs, hdrWrapComp, searchBarJsx, isSearchingVar] = fixedHdrMatch;
+  const [loopFull, loopPrefix, outArrVar, rowRenderFn] = loopMatch;
+
+  // 1. Add sidebar focus filter state alongside native search state (zero memo-slot conflict)
+  out = out.replace(
+    searchStateMatch[1],
+    () => `${searchStateMatch[1]},[__t3SbFilter,__t3SetSbFilter]=(0,${reactNs}.useState)("all")`,
+  );
+
+  // 2. Apply Live / Groups filter AND 4-tier Project Focus hierarchy inside the un-memoized Qo thread list builder
+  const isLiveExpr = `(__th=>Boolean(__th&&(${workingFn}(__th)||${statusFn}([__th])==="attention"||${statusFn}([__th])==="working")))`;
+  const filterReturnBlock =
+    `const __t3Zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;` +
+    `if(__t3SbFilter==="live"){` +
+    `const __seen=new Set(),__liveEls=[];` +
+    `for(const __th of [...${pinnedVar},...${workingVar},...${activeVar}]){` +
+    `if(!__th)continue;const __k=${keyFn}(__th);if(__seen.has(__k))continue;__seen.add(__k);` +
+    `if(${isLiveExpr}(__th))__liveEls.push(${rowRenderFn}(__th,${sectionByKeyVar}.get(__k)||"active","folder:live"));` +
+    `}` +
+    `if(__liveEls.length===0)return[(0,${jsxNs}.jsx)("li",{className:"t3-sb-empty list-none","data-quota-ui-managed":"true",children:__t3Zh?"当前没有运行中或待确认的任务":"No running or needs-input threads"},"t3-sb-empty-live")];` +
+    `return __liveEls;` +
+    `}` +
+    `if(__t3SbFilter==="groups"){` +
+    `const __grpEls=${outArrVar}.filter(__el=>Boolean(__el&&(__el.props?.outline?.group||__el.props?.thread?.group)));` +
+    `if(__grpEls.length===0)return[(0,${jsxNs}.jsx)("li",{className:"t3-sb-empty list-none","data-quota-ui-managed":"true",children:__t3Zh?"暂无会话分组 · 右键会话可创建分组":"No thread groups yet · right-click a thread to group"},"t3-sb-empty-grp")];` +
+    `return __grpEls;` +
+    `}` +
+    `if(${foldersVar}!==null){` +
+    `const __res=[];` +
+    `const __draftEl=${outArrVar}.find(__el=>__el&&__el.key==="draft-sessions");` +
+    `if(__draftEl)__res.push(__draftEl);` +
+    `const __shelfKeys=new Set(),__shelfThreads=[];` +
+    `for(const __th of [...${pinnedVar},...${workingVar},...${activeVar}]){` +
+    `if(!__th)continue;const __k=${keyFn}(__th);if(__shelfKeys.has(__k))continue;` +
+    `if(__th.pinnedAt!=null||${isLiveExpr}(__th)){__shelfKeys.add(__k);__shelfThreads.push(__th);}` +
+    `}` +
+    `if(__shelfThreads.length>0){` +
+    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-shelf list-none","data-quota-ui-managed":"true",children:[` +
+    `(0,${jsxNs}.jsxs)("div",{className:"t3-sb-shelf-head",children:[(0,${jsxNs}.jsx)("span",{className:"t3-sb-shelf-pin","aria-hidden":!0,children:"📌"}),(0,${jsxNs}.jsx)("span",{children:__t3Zh?"置顶与进行中":"Pinned & Active"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__shelfThreads.length})]}),` +
+    `(0,${jsxNs}.jsx)("ul",{className:"t3-sb-shelf-list",children:__shelfThreads.map(__th=>${rowRenderFn}(__th,${sectionByKeyVar}.get(${keyFn}(__th))||"active","folder:shelf"))})` +
+    `]},"t3-sb-shelf"));` +
+    `}` +
+    `const __scratchPks=new Set(${foldersVar}.filter(__f=>__f.group?.isScratch).map(__f=>__f.group.projectKey));` +
+    `const __realFolders=${foldersVar}.filter(__f=>!__f.group?.isScratch);` +
+    `if(__realFolders.length>0){` +
+    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"我的项目":"Projects"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__realFolders.length})]},"t3-sb-sec-projects"));` +
+    `for(const __el of ${outArrVar}){` +
+    `if(!__el)continue;const __k=String(__el.key||"");` +
+    `if(__k.startsWith("project-folder:")){const __pk=__k.slice(15);if(!__scratchPks.has(__pk))__res.push(__el);continue;}` +
+    `if(__k.startsWith("project-folder-more:")){const __pk=__k.slice(20);if(!__scratchPks.has(__pk))__res.push(__el);continue;}` +
+    `const __np=String(__el.props?.navigationParent||"");` +
+    `if(__np.startsWith("folder:")){const __pk=__np.slice(7);if(!__scratchPks.has(__pk)&&!__el.props?.thread?.group){const __th=__el.props?.thread;if(!__th||!__shelfKeys.has(${keyFn}(__th)))__res.push(__el);}}` +
+    `}` +
+    `}` +
+    `const __grpEls=${outArrVar}.filter(__el=>Boolean(__el&&(__el.props?.outline?.group||__el.props?.thread?.group)));` +
+    `if(__grpEls.length>0){` +
+    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"会话分组":"Thread Groups"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:${groupOutlinesVar}.size})]},"t3-sb-sec-groups"));` +
+    `__res.push((0,${jsxNs}.jsx)("li",{className:"t3-sb-grp-card list-none","data-quota-ui-managed":"true",children:(0,${jsxNs}.jsx)("ul",{className:"flex flex-col gap-px",children:__grpEls})},"t3-sb-grp-card"));` +
+    `}` +
+    `const __soloSeen=new Set(),__soloThreads=[];` +
+    `for(const __f of ${foldersVar}){` +
+    `if(!__f.group?.isScratch)continue;` +
+    `for(const __th of [...__f.threads,...(__f.hiddenThreads||[])]){` +
+    `if(!__th)continue;const __k=${keyFn}(__th);if(__soloSeen.has(__k)||__shelfKeys.has(__k)||__th.group)continue;__soloSeen.add(__k);__soloThreads.push(__th);` +
+    `}` +
+    `}` +
+    `if(__soloThreads.length>0){` +
+    `__res.push((0,${jsxNs}.jsx)("li",{className:"t3-sb-sep list-none","aria-hidden":!0},"t3-sb-solo-sep"));` +
+    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-sec-head list-none","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("span",{children:__t3Zh?"独立对话":"Standalone"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__soloThreads.length})]},"t3-sb-sec-solo"));` +
+    `for(const __th of __soloThreads)__res.push(${rowRenderFn}(__th,"active","folder:solo"));` +
+    `}` +
+    `for(const __el of ${outArrVar}){` +
+    `if(!__el)continue;const __k=String(__el.key||"");` +
+    `if(__k.includes("snoozed")||__k.includes("settled")||__el.props?.section==="snoozed"||__el.props?.section==="settled")__res.push(__el);` +
+    `}` +
+    `return __res;` +
+    `}` +
+    `return ${outArrVar}})(),`;
+  out = out.replace(loopFull, () => `${loopPrefix}${filterReturnBlock}`);
+
+  // 3. Mount compact Glass Focus Toolbar directly under the search row inside fixedHeader
+  const liveCountExpr = `(()=>{const __s=new Set();let __c=0;for(const __th of [...${pinnedVar},...${workingVar},...${activeVar}]){if(!__th)continue;const __k=${keyFn}(__th);if(__s.has(__k))continue;__s.add(__k);if(${isLiveExpr}(__th))__c+=1}return __c})()`;
+  const totalCountExpr = `(${pinnedVar}.length+${workingVar}.length+${activeVar}.length)`;
+  const realFoldersExpr = `(${foldersVar}?${foldersVar}.filter(__f=>!__f.group?.isScratch):[])`;
+  const focusBarJsx =
+    `(0,${jsxNs}.jsx)(__T3SidebarFocusBar,{` +
+    `isProjectFocus:Boolean(${boringVar}),` +
+    `filter:${isSearchingVar}?"all":__t3SbFilter,` +
+    `onFilter:__t3SetSbFilter,` +
+    `totalCount:${totalCountExpr},` +
+    `liveCount:${liveCountExpr},` +
+    `groupCount:${groupOutlinesVar}.size,` +
+    `hasFolders:Boolean(${realFoldersExpr}.length>0),` +
+    `allCollapsed:Boolean(${realFoldersExpr}.length>0&&${realFoldersExpr}.every(__f=>__f.collapsed)),` +
+    `onToggleAllFolders:()=>{const __rf=${realFoldersExpr};if(!__rf.length)return;const __col=!__rf.every(__f=>__f.collapsed);for(const __f of __rf){if(__f.collapsed!==__col)${toggleFolderFn}(__f.group)}},` +
+    `onToggleView:__next=>{if(typeof globalThis.__t3NativeUpdateSettings==="function")globalThis.__t3NativeUpdateSettings({boringSidebarEnabled:Boolean(__next)})}` +
+    `})`;
+
+  out = out.replace(
+    fixedHdrFull,
+    () => `fixedHeader:(0,${jsxNs}.jsxs)(${hdrWrapComp},{className:"z-[1]",children:[${searchBarJsx},${focusBarJsx}]})`,
+  );
+
+  // 4. Append lightweight bilingual __T3SidebarFocusBar component (one-time Project Focus seed + zero idle timers)
+  const focusComp = `
+function __T3SidebarFocusBar({isProjectFocus,filter,onFilter,totalCount,liveCount,groupCount,hasFolders,allCollapsed,onToggleAllFolders,onToggleView}){
+  const[,setTick]=(0,${reactNs}.useState)(0);
+  (0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);
+  (0,${reactNs}.useEffect)(()=>{try{const k="t3code:glass-sidebar-focus-seeded-v1";if(!window.localStorage.getItem(k)){window.localStorage.setItem(k,"1");if(!isProjectFocus&&typeof onToggleView==="function")onToggleView(!0)}}catch{}},[]);
+  const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;
+  const treeSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.85",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M3 3v18h18"}),(0,${jsxNs}.jsx)("path",{d:"M7 10h6"}),(0,${jsxNs}.jsx)("path",{d:"M7 16h10"})]});
+  const streamSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.85",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("circle",{cx:"12",cy:"12",r:"9"}),(0,${jsxNs}.jsx)("path",{d:"M12 7v5l3 2"})]});
+  return(0,${jsxNs}.jsxs)("div",{className:"t3-sb-focus-bar","data-t3-sidebar-focus-bar":"true","data-t3-sidebar-mode":isProjectFocus?"project":"stream","data-quota-ui-managed":"true",children:[
+    (0,${jsxNs}.jsxs)("div",{className:"t3-sb-chips",role:"group","aria-label":zh?"会话筛选":"Thread filter",children:[
+      (0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-sb-chip","aria-pressed":filter==="all",onClick:()=>onFilter("all"),children:[zh?"全部":"All",(0,${jsxNs}.jsx)("span",{className:"t3-sb-cnt",children:totalCount})]}),
+      (0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-sb-chip","aria-pressed":filter==="live",onClick:()=>onFilter(filter==="live"?"all":"live"),title:zh?"只看运行中与待确认的对话":"Show running & needs-input threads",children:[(0,${jsxNs}.jsx)("span",{className:"t3-sb-dot","data-t3-working":liveCount>0?"true":"false","aria-hidden":!0}),zh?"进行中":"Live",(0,${jsxNs}.jsx)("span",{className:"t3-sb-cnt",children:liveCount})]}),
+      (groupCount>0||filter==="groups")?(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-sb-chip","aria-pressed":filter==="groups",onClick:()=>onFilter(filter==="groups"?"all":"groups"),title:zh?"只看跨项目会话分组":"Show thread groups",children:[zh?"分组":"Groups",(0,${jsxNs}.jsx)("span",{className:"t3-sb-cnt",children:groupCount})]}):null
+    ]}),
+    (0,${jsxNs}.jsxs)("div",{className:"t3-sb-right",children:[
+      (isProjectFocus&&hasFolders&&filter==="all")?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-sb-fold-btn",onClick:onToggleAllFolders,title:zh?(allCollapsed?"展开所有项目":"收起所有项目"):(allCollapsed?"Expand all projects":"Collapse all projects"),children:zh?(allCollapsed?"展开":"收起"):(allCollapsed?"Expand":"Fold")}):null,
+      (0,${jsxNs}.jsxs)("div",{className:"t3-sb-view-seg",role:"group","aria-label":zh?"侧栏视图":"Sidebar layout",children:[
+        (0,${jsxNs}.jsx)("button",{type:"button","aria-pressed":isProjectFocus,title:zh?"项目聚焦视图（按项目分组）":"Project Focus View",onClick:()=>!isProjectFocus&&onToggleView(!0),children:treeSvg}),
+        (0,${jsxNs}.jsx)("button",{type:"button","aria-pressed":!isProjectFocus,title:zh?"时间流视图（按最近活动）":"Recent Stream View",onClick:()=>isProjectFocus&&onToggleView(!1),children:streamSvg})
+      ]})
+    ]})
+  ]})
+}
+`;
+  out += focusComp;
   return out;
 }
 
@@ -4599,7 +5125,7 @@ export function patchServerBundle(src) {
     );
     if (!out.includes('id: "custom_api"')) {
       out = out.replace(
-        /(let ([A-Za-z0-9_$]+)=\(yield\*[A-Za-z0-9_$]+\([^)]+\)\)\.ANTHROPIC_BASE_URL\?\?[A-Za-z0-9_$]+\.ANTHROPIC_BASE_URL,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\)!==void 0,([A-Za-z0-9_$]+)=\3\?URL\.parse\(\2\?\.trim\(\)\?\?[`"'][`"']\)\?\.origin:void 0;[\s\S]{0,1600}?([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.usageCheckedAt\?\?[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.usage\?[\s\S]{0,240}?,([A-Za-z0-9_$]+)=[\s\S]{0,520}?usageLimits:)(\7\?\{\.\.\.\6,resetCredits:\7\}:\6)/,
+        /(let ([A-Za-z0-9_$]+)=(?:[A-Za-z0-9_$]+\.settingsBaseUrl\?\?)?\(yield\*[A-Za-z0-9_$]+\([^)]+\)\)\.ANTHROPIC_BASE_URL\?\?[A-Za-z0-9_$]+\.ANTHROPIC_BASE_URL,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\)!==void 0,([A-Za-z0-9_$]+)=\3\?URL\.parse\(\2\?\.trim\(\)\?\?[`"'][`"']\)\?\.origin:void 0;[\s\S]{0,1600}?([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.usageCheckedAt\?\?[A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\.usage\?[\s\S]{0,240}?,([A-Za-z0-9_$]+)=[\s\S]{0,520}?usageLimits:)(\7\?\{\.\.\.\6,resetCredits:\7\}:\6)/,
         (_, pre, _baseVar, isCustomVar, originVar, checkedAtVar, ulVar, rcVar) =>
           `${pre}(${rcVar}?{...${ulVar},resetCredits:${rcVar}}:(${isCustomVar}&&${ulVar}.unavailable?{checkedAt:${checkedAtVar},windows:[{id:"custom_api",kind:"other",label:${originVar}?"API · "+${originVar}.replace(/^https?:\\/\\//,""):"Custom API",usedPercent:0}]}:${ulVar}))`,
       );
@@ -4693,7 +5219,7 @@ export function patchServerBundle(src) {
 		};
 		const authFlow = yield* makeAntigravityAuth({
 			instanceId,
-			makeRuntime: (runtimeOpts) => { __t3PrepareAgySignIn(); return makeDisposableRuntime(runtimeOpts); },
+			makeRuntime: (runtimeOpts) => { if (runtimeOpts && runtimeOpts.onAuthorizationUrl) __t3PrepareAgySignIn(); return makeDisposableRuntime(runtimeOpts); },
 			onAuthenticated: (started, runtime) => sync(__t3SnapshotAgyOAuth).pipe(andThen(suspend(() => provider.onSignedIn)), andThen(publishCatalog(started, runtime))),
 			onSignedOut: sync(__t3ClearAgyOAuth).pipe(andThen(suspend(() => provider.onSignedOut))),`,
     );
@@ -4709,7 +5235,7 @@ export function patchServerBundle(src) {
       const [fullM, flowVar, makeAuthFn, instVar, makeRtVar, a1, a2, suspFn, provVar, andThenFn, pubCatFn] = minAuthMatch;
       const syncFn = syncFnMatch[1];
       const profVar = profVarMatch[1];
-      const minOAuthBindings = `__t3SnapshotAgyOAuth=()=>{try{if(process.platform!=="darwin")return;const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path"),__cp=process.getBuiltinModule("node:child_process"),__oauthPath=__p.join(${profVar},"antigravity-acp","antigravity-oauth-token"),__acpPath=__p.join(${profVar},"antigravity-acp","acp_token.json");if(!__fs.existsSync(__oauthPath)){const __kc=__cp.execFileSync("security",["find-generic-password","-s","gemini","-a","antigravity","-w"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim();const __json=__kc.startsWith("go-keyring-base64:")?Buffer.from(__kc.slice(18),"base64").toString("utf8"):__kc;if(__json.startsWith("{")&&__json.includes("refresh_token")){__fs.mkdirSync(__p.dirname(__oauthPath),{recursive:!0});__fs.writeFileSync(__oauthPath,__json,{mode:384});try{if(__fs.existsSync(__acpPath))__fs.unlinkSync(__acpPath)}catch{}}}}catch{}},__t3ClearAgyOAuth=()=>{try{const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path");for(const __f of["antigravity-oauth-token","acp_token.json"]){const __fp=__p.join(${profVar},"antigravity-acp",__f);if(__fs.existsSync(__fp))__fs.unlinkSync(__fp)}}catch{}},__t3PrepareAgySignIn=()=>{try{if(process.platform!=="darwin")return;const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path"),__cp=process.getBuiltinModule("node:child_process");for(const __f of["antigravity-oauth-token","acp_token.json"]){const __fp=__p.join(${profVar},"antigravity-acp",__f);if(__fs.existsSync(__fp))__fs.unlinkSync(__fp)}const __parent=__p.dirname(${profVar}),__siblings=__fs.readdirSync(__parent).filter(d=>!d.startsWith(".")&&__p.join(__parent,d)!==${profVar}),__sibTokens=new Set;for(const d of __siblings){try{const fp=__p.join(__parent,d,"antigravity-acp","antigravity-oauth-token");if(!__fs.existsSync(fp))continue;const parsed=JSON.parse(__fs.readFileSync(fp,"utf8")),rt=parsed?.token?.refresh_token||parsed?.refresh_token;if(typeof rt==="string"&&rt.length>0)__sibTokens.add(rt)}catch{}}if(__sibTokens.size>0){try{const __kc=__cp.execFileSync("security",["find-generic-password","-s","gemini","-a","antigravity","-w"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim(),__json=__kc.startsWith("go-keyring-base64:")?Buffer.from(__kc.slice(18),"base64").toString("utf8"):__kc,__kcParsed=JSON.parse(__json),__kcRt=__kcParsed?.token?.refresh_token||__kcParsed?.refresh_token;if(typeof __kcRt==="string"&&__sibTokens.has(__kcRt))__cp.execFileSync("security",["delete-generic-password","-s","gemini","-a","antigravity"],{stdio:"ignore"})}catch{}}}catch{}},${flowVar}=yield*${makeAuthFn}({instanceId:${instVar},makeRuntime:__ro=>{__t3PrepareAgySignIn();return ${makeRtVar}(__ro)},onAuthenticated:(${a1},${a2})=>${syncFn}(__t3SnapshotAgyOAuth).pipe(${andThenFn}(${suspFn}(()=>${provVar}.onSignedIn)),${andThenFn}(${pubCatFn}(${a1},${a2}))),onSignedOut:${syncFn}(__t3ClearAgyOAuth).pipe(${andThenFn}(${suspFn}(()=>${provVar}.onSignedOut))),`;
+      const minOAuthBindings = `__t3SnapshotAgyOAuth=()=>{try{if(process.platform!=="darwin")return;const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path"),__cp=process.getBuiltinModule("node:child_process"),__oauthPath=__p.join(${profVar},"antigravity-acp","antigravity-oauth-token"),__acpPath=__p.join(${profVar},"antigravity-acp","acp_token.json");if(!__fs.existsSync(__oauthPath)){const __kc=__cp.execFileSync("security",["find-generic-password","-s","gemini","-a","antigravity","-w"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim();const __json=__kc.startsWith("go-keyring-base64:")?Buffer.from(__kc.slice(18),"base64").toString("utf8"):__kc;if(__json.startsWith("{")&&__json.includes("refresh_token")){__fs.mkdirSync(__p.dirname(__oauthPath),{recursive:!0});__fs.writeFileSync(__oauthPath,__json,{mode:384});try{if(__fs.existsSync(__acpPath))__fs.unlinkSync(__acpPath)}catch{}}}}catch{}},__t3ClearAgyOAuth=()=>{try{const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path");for(const __f of["antigravity-oauth-token","acp_token.json"]){const __fp=__p.join(${profVar},"antigravity-acp",__f);if(__fs.existsSync(__fp))__fs.unlinkSync(__fp)}}catch{}},__t3PrepareAgySignIn=()=>{try{if(process.platform!=="darwin")return;const __fs=process.getBuiltinModule("node:fs"),__p=process.getBuiltinModule("node:path"),__cp=process.getBuiltinModule("node:child_process");for(const __f of["antigravity-oauth-token","acp_token.json"]){const __fp=__p.join(${profVar},"antigravity-acp",__f);if(__fs.existsSync(__fp))__fs.unlinkSync(__fp)}const __parent=__p.dirname(${profVar}),__siblings=__fs.readdirSync(__parent).filter(d=>!d.startsWith(".")&&__p.join(__parent,d)!==${profVar}),__sibTokens=new Set;for(const d of __siblings){try{const fp=__p.join(__parent,d,"antigravity-acp","antigravity-oauth-token");if(!__fs.existsSync(fp))continue;const parsed=JSON.parse(__fs.readFileSync(fp,"utf8")),rt=parsed?.token?.refresh_token||parsed?.refresh_token;if(typeof rt==="string"&&rt.length>0)__sibTokens.add(rt)}catch{}}if(__sibTokens.size>0){try{const __kc=__cp.execFileSync("security",["find-generic-password","-s","gemini","-a","antigravity","-w"],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim(),__json=__kc.startsWith("go-keyring-base64:")?Buffer.from(__kc.slice(18),"base64").toString("utf8"):__kc,__kcParsed=JSON.parse(__json),__kcRt=__kcParsed?.token?.refresh_token||__kcParsed?.refresh_token;if(typeof __kcRt==="string"&&__sibTokens.has(__kcRt))__cp.execFileSync("security",["delete-generic-password","-s","gemini","-a","antigravity"],{stdio:"ignore"})}catch{}}}catch{}},${flowVar}=yield*${makeAuthFn}({instanceId:${instVar},makeRuntime:__ro=>{if(__ro&&__ro.onAuthorizationUrl)__t3PrepareAgySignIn();return ${makeRtVar}(__ro)},onAuthenticated:(${a1},${a2})=>${syncFn}(__t3SnapshotAgyOAuth).pipe(${andThenFn}(${suspFn}(()=>${provVar}.onSignedIn)),${andThenFn}(${pubCatFn}(${a1},${a2}))),onSignedOut:${syncFn}(__t3ClearAgyOAuth).pipe(${andThenFn}(${suspFn}(()=>${provVar}.onSignedOut))),`;
       out = out.replace(fullM, () => minOAuthBindings);
     }
   }
@@ -5061,6 +5587,13 @@ const layerAssetRoute =`;
         out = out.replace(callRe, (_, pre, profVar, envKey) => `${pre}profileDirectory:${profVar},${envKey}`);
 
         // 2. Short-circuit native AntigravityProvider.refreshUsage to avoid colliding with our 5h+weekly poller
+        const usageGateMatch = fpBody.match(
+          /AntigravityProvider\.refreshUsage`\)\(function\*\([^)]*\)\{if\(!([A-Za-z0-9_$]+)\.probeUsage\|\|\(yield\*[A-Za-z0-9_$]+\)\)return;if\(!\(yield\*([A-Za-z0-9_$]+)\)\)return yield\*([A-Za-z0-9_$]+);/,
+        );
+        const usageAccessGuard = usageGateMatch
+          ? `if(!(yield*${usageGateMatch[2]}))return yield*${usageGateMatch[3]};`
+          : "";
+        const nativeKeychainFallback = `if(limits&&limits.unavailable?.reason==="probeFailed"&&typeof limits.unavailable?.message==="string"&&limits.unavailable.message.startsWith("[agy-quota:no-refresh-token]")&&${optsVar}.probeUsage){const __nat=yield*${optsVar}.probeUsage;if(__nat&&(!__nat.unavailable||(Array.isArray(__nat.windows)&&__nat.windows.length>0)))limits=__nat;}`;
         out = out.replace(
           /([A-Za-z0-9_$]+\(`AntigravityProvider\.refreshUsage`\)\(function\*\([^)]*\)\{)/,
           "$1return;",
@@ -5068,7 +5601,7 @@ const layerAssetRoute =`;
 
         // 3. Inject quota poller bindings right before managed = yield* makeManagedServerProvider({ ... })
         const __agyFetcherSrc = fetchAntigravityQuotaWithDiagnostics.toString().replace(/^export\s+/, "");
-        const agyMinBlock = `__t3AgyQuotaCaches={tok:null,proj:null,meta:null},__t3AgyState={lastLogSig:"",failStreak:0,geminiFailStreak:0},__t3QuotaSig=ul=>ul?JSON.stringify({w:ul.windows||[],u:ul.unavailable||null,gemini:ul.geminiQuotaWindows}):"",__t3FetchAgyQuotaCore=${__agyFetcherSrc},__t3FetchAgyQuotaV13=()=>__t3FetchAgyQuotaCore({profileDirectory:${optsVar}.profileDirectory,authType:${optsVar}.auth?.type,caches:__t3AgyQuotaCaches}),__t3ApplyAgyQuotaOnce=${genFn}(function*(){const beforeState=yield*${getFn}(${metaVar});if(!${settingsVar}.enabled||beforeState.draft.auth.status==="unauthenticated")return;const beforeRev=beforeState.authRevision,authStatus=beforeState.draft.auth.status;let limits=yield*${tryPromiseFn}({try:async()=>{try{return await __t3FetchAgyQuotaV13()}catch{return null}},catch:()=>null});if(!limits||!${settingsVar}.enabled)return;const isProbeFail=limits.unavailable?.reason==="probeFailed";const isNoTokBeforeAuth=isProbeFail&&authStatus==="unknown"&&typeof limits.unavailable?.message==="string"&&limits.unavailable.message.startsWith("[agy-quota:no-refresh-token]");if(isNoTokBeforeAuth)return;const prevLim=beforeState.draft.usageLimits;const hadValidWins=Boolean(prevLim&&((!prevLim.unavailable&&Array.isArray(prevLim.windows)&&prevLim.windows.length>0)||prevLim.geminiQuotaWindows?.length>0));if(isProbeFail){__t3AgyState.failStreak+=1;const logSig="fail:"+(limits.unavailable?.message||"");if(logSig!==__t3AgyState.lastLogSig){__t3AgyState.lastLogSig=logSig;try{console.warn("[t3code-quota-ui][antigravity-quota]",limits.unavailable?.message||"probeFailed")}catch{}}if(hadValidWins&&__t3AgyState.failStreak<3){if(!limits.geminiQuotaWindows?.length)return;limits={...prevLim,geminiQuotaWindows:limits.geminiQuotaWindows}}}else{if(__t3AgyState.failStreak>0&&__t3AgyState.lastLogSig.startsWith("fail:")){__t3AgyState.lastLogSig="ok:"+(limits.windows?.length||0);try{console.info("[t3code-quota-ui][antigravity-quota] recovered ("+(limits.windows?.length||0)+" window(s))")}catch{}}__t3AgyState.failStreak=0;if(limits.geminiQuotaWindows?.length){__t3AgyState.geminiFailStreak=0}else if(prevLim?.geminiQuotaWindows?.length&&__t3AgyState.geminiFailStreak<3){__t3AgyState.geminiFailStreak+=1;limits={...limits,geminiQuotaWindows:prevLim.geminiQuotaWindows}}else{__t3AgyState.geminiFailStreak=0}}const sig=__t3QuotaSig(limits);if(sig===__t3QuotaSig(prevLim))return;yield*${updFn}(${metaVar},state=>{if(state.authRevision!==beforeRev||state.draft.auth.status==="unauthenticated")return state;if(sig===__t3QuotaSig(state.draft.usageLimits))return state;return{...state,draft:{...state.draft,usageLimits:limits}}})}),__t3AgyQuotaLoop=${genFn}(function*(){if(!${settingsVar}.enabled)return;for(;;){yield*__t3ApplyAgyQuotaOnce;yield*${tryPromiseFn}({try:sig=>new Promise(res=>{if(sig?.aborted){res();return}const tm=setTimeout(res,60000);sig?.addEventListener("abort",()=>{clearTimeout(tm);res()},{once:!0})}),catch:()=>void 0})}}),${managedMatch[1]}=yield*${managedMatch[2]}({quotaFromProviderDraft:!0,resolveMaintenance:`;
+        const agyMinBlock = `__t3AgyQuotaCaches={tok:null,proj:null,meta:null},__t3AgyState={lastLogSig:"",failStreak:0,geminiFailStreak:0},__t3QuotaSig=ul=>ul?JSON.stringify({w:ul.windows||[],u:ul.unavailable||null,gemini:ul.geminiQuotaWindows}):"",__t3FetchAgyQuotaCore=${__agyFetcherSrc},__t3FetchAgyQuotaV13=()=>__t3FetchAgyQuotaCore({profileDirectory:${optsVar}.profileDirectory,authType:${optsVar}.auth?.type,caches:__t3AgyQuotaCaches}),__t3ApplyAgyQuotaOnce=${genFn}(function*(){const beforeState=yield*${getFn}(${metaVar});if(!${settingsVar}.enabled||beforeState.draft.auth.status==="unauthenticated")return;${usageAccessGuard}const beforeRev=beforeState.authRevision,authStatus=beforeState.draft.auth.status;let limits=yield*${tryPromiseFn}({try:async()=>{try{return await __t3FetchAgyQuotaV13()}catch{return null}},catch:()=>null});${nativeKeychainFallback}if(!limits||!${settingsVar}.enabled)return;const isProbeFail=limits.unavailable?.reason==="probeFailed";const isNoTokBeforeAuth=isProbeFail&&authStatus==="unknown"&&typeof limits.unavailable?.message==="string"&&limits.unavailable.message.startsWith("[agy-quota:no-refresh-token]");if(isNoTokBeforeAuth)return;const prevLim=beforeState.draft.usageLimits;const hadValidWins=Boolean(prevLim&&((!prevLim.unavailable&&Array.isArray(prevLim.windows)&&prevLim.windows.length>0)||prevLim.geminiQuotaWindows?.length>0));if(isProbeFail){__t3AgyState.failStreak+=1;const logSig="fail:"+(limits.unavailable?.message||"");if(logSig!==__t3AgyState.lastLogSig){__t3AgyState.lastLogSig=logSig;try{console.warn("[t3code-quota-ui][antigravity-quota]",limits.unavailable?.message||"probeFailed")}catch{}}if(hadValidWins&&__t3AgyState.failStreak<3){if(!limits.geminiQuotaWindows?.length)return;limits={...prevLim,geminiQuotaWindows:limits.geminiQuotaWindows}}}else{if(__t3AgyState.failStreak>0&&__t3AgyState.lastLogSig.startsWith("fail:")){__t3AgyState.lastLogSig="ok:"+(limits.windows?.length||0);try{console.info("[t3code-quota-ui][antigravity-quota] recovered ("+(limits.windows?.length||0)+" window(s))")}catch{}}__t3AgyState.failStreak=0;if(limits.geminiQuotaWindows?.length){__t3AgyState.geminiFailStreak=0}else if(prevLim?.geminiQuotaWindows?.length&&__t3AgyState.geminiFailStreak<3){__t3AgyState.geminiFailStreak+=1;limits={...limits,geminiQuotaWindows:prevLim.geminiQuotaWindows}}else{__t3AgyState.geminiFailStreak=0}}const sig=__t3QuotaSig(limits);if(sig===__t3QuotaSig(prevLim))return;yield*${updFn}(${metaVar},state=>{if(state.authRevision!==beforeRev||state.draft.auth.status==="unauthenticated")return state;if(sig===__t3QuotaSig(state.draft.usageLimits))return state;return{...state,draft:{...state.draft,usageLimits:limits}}})}),__t3AgyQuotaLoop=${genFn}(function*(){if(!${settingsVar}.enabled)return;for(;;){yield*__t3ApplyAgyQuotaOnce;yield*${tryPromiseFn}({try:sig=>new Promise(res=>{if(sig?.aborted){res();return}const tm=setTimeout(res,60000);sig?.addEventListener("abort",()=>{clearTimeout(tm);res()},{once:!0})}),catch:()=>void 0})}}),${managedMatch[1]}=yield*${managedMatch[2]}({quotaFromProviderDraft:!0,resolveMaintenance:`;
 
         const minManagedPos = out.indexOf(managedMatch[0], fpIdx);
         if (minManagedPos !== -1) {
@@ -5135,6 +5668,39 @@ export function patchQuotaPublisherBundle(pubText) {
   return pubUpdated;
 }
 
+// Leave download, admission, shutdown and failed-install recovery with the desktop updater.
+export function patchDesktopUpdateBundle(src, lang) {
+  if (src.includes("T3_GLASS_EXPECTED_VERSION")) return src;
+  const install = /yield\* electronUpdater\.quitAndInstall\(\{\s*isSilent: true,\s*isForceRunAfter: true\s*\}\);/;
+  return src.replace(install, native => `if (environment.platform === "darwin" && !mockUpdates && policy.feedUrl === void 0 &&
+        /^\\d+\\.\\d+\\.\\d+$/.test(environment.appVersion) && /^\\d+\\.\\d+\\.\\d+$/.test(downloadedVersion)) {
+      yield* tryPromise({
+        try: async () => {
+          const path = require("node:path");
+          const electron = require("electron");
+          const app = path.resolve(process.resourcesPath, "../..");
+          const installer = path.join(process.resourcesPath, "t3-glass", "install.sh");
+          await new Promise((resolve, reject) => {
+            require("node:child_process").execFile("/bin/bash", [
+              installer, "--update", "--app", app, "--lang", ${JSON.stringify(lang)}
+            ], {
+              cwd: require("node:os").tmpdir(),
+              env: { ...process.env, T3_GLASS_EXPECTED_VERSION: downloadedVersion }
+            }, error => error ? reject(error) : resolve());
+          });
+          electron.app.relaunch({ args: [] });
+          electron.autoUpdater.emit("before-quit-for-update");
+          electron.app.quit();
+        },
+        catch: cause => new ElectronUpdaterQuitAndInstallError({
+          channel: "latest", isSilent: true, isForceRunAfter: true, cause
+        })
+      });
+    } else {
+      ${native}
+    }`);
+}
+
 function patchTelemetryPrivacyBundle(src) {
   let out = src;
 
@@ -5157,6 +5723,11 @@ function patchTelemetryPrivacyBundle(src) {
   out = out.replace(
     /\(\{\s*telemetry,\s*t3,\s*spec\s*\}\)\s*=>\s*telemetry\.value !== false && !\(t3\.value \?\? spec\.value \?\? false\)/g,
     "({ telemetry, t3, spec }) => telemetry.value === true && !(t3.value ?? spec.value ?? false)",
+  );
+  // v0.1.16+ desktop main.cjs unminified Axiom opt-in (preserving DNT & SDK-disable checks)
+  out = out.replace(
+    /\(\{\s*telemetry,\s*t3,\s*spec\s*\}\)\s*=>\s*\(telemetry\.value\s*\?\?\s*!isCiEnvironment\(([A-Za-z0-9_$]+)\)\)\s*&&\s*!isDoNotTrackSet\(\1\)\s*&&\s*!\(t3\.value\s*\?\?\s*spec\.value\s*\?\?\s*false\)/g,
+    "({ telemetry, t3, spec }) => (telemetry.value === true) && !isDoNotTrackSet($1) && !(t3.value ?? spec.value ?? false)",
   );
   out = out.replace(
     /\(\{telemetry:([A-Za-z0-9_$]+),t3:([A-Za-z0-9_$]+),spec:([A-Za-z0-9_$]+)\}\)=>\(\1\.value\?\?!isCiEnvironment\([A-Za-z0-9_$]+\)\)/g,
@@ -5201,7 +5772,7 @@ function applyStringPairs(src, pairs) {
 
 function validatePatchedBundles(replacements, origTexts) {
   const jsEntries = [...replacements.entries()].filter(
-    ([rel]) => rel.endsWith(".js") || rel.endsWith(".mjs"),
+    ([rel]) => /\.[cm]?js$/.test(rel),
   );
   if (jsEntries.length === 0) return;
 
@@ -5232,7 +5803,7 @@ function validatePatchedBundles(replacements, origTexts) {
         /(?:^|[;}\n])\s*(?:import\s+[\s\S]{1,120}?from\s*["']|export\s*(?:\{|default\b|const\b|function\b|var\b|let\b))/.test(
           code,
         );
-      const ext = isEsm ? ".mjs" : ".cjs";
+      const ext = isEsm && !rel.endsWith(".cjs") ? ".mjs" : ".cjs";
       const tmpFile = path.join(tmpDir, `entry-${idx++}${ext}`);
       fs.writeFileSync(tmpFile, fileBuf);
       try {
@@ -5474,7 +6045,7 @@ async function main() {
       updated.includes("Search models...")
     ) {
       updated = patchModelPickerBundle(updated);
-      if (updated.includes("t3-mp-quota-badge")) featureHits.modelPicker = true;
+      if (updated.includes("__T3MpQuotaBadge")) featureHits.modelPicker = true;
     }
 
     if (
@@ -5483,6 +6054,9 @@ async function main() {
       updated.includes("usage:{providerInstanceId:")
     ) {
       updated = patchChatTopbarBundle(updated);
+      if (updated.includes(".usageLimitsShowUsed")) {
+        featureHits.quotaDirection = /function __t3UseShowUsed\(\)\{return [\w$]+\([\w$]+\)\}/.test(updated);
+      }
       if (updated.includes("__T3ComposerTelemetryStrip") && updated.includes("__T3LedQuotaSidebar")) {
         featureHits.chatTopbar = true;
       }
@@ -5494,6 +6068,24 @@ async function main() {
     ) {
       updated = patchMainLocaleBundle(updated);
       if (updated.includes("__t3NativeSetLocale")) featureHits.mainLocale = true;
+    }
+
+    if (updated.includes("--chat-lane-inset-end") && updated.includes("detailsCardPlacement")) {
+      updated = patchChatLaneBundle(updated);
+      featureHits.chatLane = /\.left-\([\w$]+\?32:[\w$]+\)/.test(updated);
+    }
+
+    if (updated.includes("boringSidebarEnabled:") || updated.includes("persist failed")) {
+      updated = patchSidebarFocusSettingsBundle(updated);
+    }
+
+    if (
+      updated.includes("boringSidebarEnabled") &&
+      updated.includes("projectFolders:") &&
+      updated.includes("fixedHeader:")
+    ) {
+      updated = patchSidebarFocusBundle(updated);
+      featureHits.sidebarFocus = updated.includes("__T3SidebarFocusBar") && updated.includes("__t3SbFilter");
     }
 
     if (
@@ -5530,11 +6122,28 @@ async function main() {
         /(\{id:[`"']context[`"'],label:[^}]+?,defaultVisible:)!1(\})/,
         "$1!0$2",
       );
+      // v0.1.14–0.1.15 direct defaultVisible + v0.1.16+ with repositories fallback
       updated = updated.replace(
-        /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{return \2\.id===[`"']usage[`"']\|\|\2\.id===[`"']context[`"']\?\3\.threadDetailsUsageEnabled:\2\.defaultVisible\}/,
-        "function $1($2){return $2.defaultVisible}",
+        /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{return \2\.id===[`"']usage[`"']\|\|\2\.id===[`"']context[`"']\?\3\.threadDetailsUsageEnabled:([^}]+)\}/,
+        "function $1($2,$3){return $2.id===`usage`||$2.id===`context`?$2.defaultVisible:$4}",
       );
       updated = updated.replace(/threadDetailsUsageEnabled:!1/g, "threadDetailsUsageEnabled:!0");
+    }
+
+    // v0.1.16+ Thread pop-out windows: attach Liquid Glass SVG defs & micro-motion listeners with pagehide cleanup
+    if (
+      updated.includes("allowThreadPopout") &&
+      updated.includes("about:blank") &&
+      !updated.includes("attachLiquidGlassDocument")
+    ) {
+      updated = updated.replace(
+        /(let ([A-Za-z0-9_$]+)=window\.open\(`about:blank`,[A-Za-z0-9_$]+,`popup`\);if\(\2===null\)return!1;[A-Za-z0-9_$]+\(\2\.document\);let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\.document\),([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\.document,[A-Za-z0-9_$]+\),([A-Za-z0-9_$]+)=\(\)=>\{\3\(\),\4\(\)\};)/,
+        (full, _all, winV, sV, cV, lV) =>
+          full.replace(
+            `${lV}=()=>{${sV}(),${cV}()};`,
+            `__t3Lg=globalThis.__t3QuotaUi?.attachLiquidGlassDocument?.(${winV}.document),${lV}=()=>{${sV}(),${cV}(),__t3Lg?.()};`,
+          ),
+      );
     }
 
     if (opts.lang === "zh") {
@@ -5612,6 +6221,22 @@ async function main() {
     }
   }
 
+  // 3b. Desktop update handoff and relay telemetry gate.
+  const desktopMainRel = "apps/desktop/dist-electron/main.cjs";
+  if (getFileNode(header, desktopMainRel)) {
+    const deskText = readText(desktopMainRel);
+    if (deskText) {
+      const deskUpdated = patchDesktopUpdateBundle(patchTelemetryPrivacyBundle(deskText), opts.lang);
+      featureHits.desktopUpdate = deskUpdated.includes("T3_GLASS_EXPECTED_VERSION");
+      if (deskUpdated !== deskText) {
+        writeTextIfChanged(desktopMainRel, deskUpdated, "desktop-runtime");
+      }
+      if (deskUpdated.includes("!isCiEnvironment(") && /isRelayTracingEnabled[\s\S]{0,400}!isCiEnvironment/.test(deskUpdated)) {
+        featureHits.telemetryOptIn = false;
+      }
+    }
+  }
+
   if (needsDraftQuota && quotaPublisherBundle) {
     const pubText = readText(quotaPublisherBundle);
     const pubUpdated = patchQuotaPublisherBundle(pubText);
@@ -5639,15 +6264,18 @@ async function main() {
     console.log(`  ${ok ? "✓" : "⚠"} ${k}`);
   }
   if (missedCore.length > 0) {
+    if (opts.requireCore) {
+      throw new Error(`Update cancelled. Core hooks did not match: ${missedCore.join(", ")}`);
+    }
     console.warn(`[t3code-quota-ui] WARNING: Core hooks did not match: ${missedCore.join(", ")}`);
   }
 
   if (replacements.size > 0) {
     validatePatchedBundles(replacements, origTexts);
     const checkedJs = [...replacements.keys()].filter(
-      (r) => r.endsWith(".js") || r.endsWith(".mjs"),
+      (r) => /\.[cm]?js$/.test(r),
     ).length;
-    console.log(`[t3code-quota-ui] Pre-write validation passed (${checkedJs} JS/MJS bundles syntax & integrity verified).`);
+    console.log(`[t3code-quota-ui] Pre-write validation passed (${checkedJs} JavaScript bundles syntax & integrity verified).`);
   }
 
   if (opts.dryRun) {
@@ -5730,7 +6358,7 @@ async function main() {
 
 const isDirectRun =
   process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectRun) {
   main().catch((err) => {

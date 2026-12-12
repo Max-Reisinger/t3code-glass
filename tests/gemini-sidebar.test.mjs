@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchAntigravityQuotaWithDiagnostics, buildInjectedAssets, patchChatTopbarBundle, patchServerBundle, patchQuotaPublisherBundle } from "../scripts/patch-asar.mjs";
+import { fetchAntigravityQuotaWithDiagnostics, buildInjectedAssets, patchChatLaneBundle, patchChatTopbarBundle, patchServerBundle, patchQuotaPublisherBundle, patchSidebarFocusBundle, patchSidebarFocusSettingsBundle } from "../scripts/patch-asar.mjs";
 import vm from "node:vm";
 
 const reset = "2026-12-08T06:51:10Z";
@@ -632,4 +632,203 @@ test("auto-detects macOS scutil/env HTTPS proxy via pure-Node CONNECT tunnel and
   assert.equal(proxyCaches.proxy?.val?.port, 7897);
   assert.ok(connectCalls.length >= 2 && connectCalls.every(c => c.method === "CONNECT" && c.port === 7897));
   assert.equal(proxied.geminiQuotaWindows.length, 2);
+});
+
+test("model picker quota matches Antigravity pools accurately, unifies warning thresholds, and hides unavailable quotas", () => {
+  const runtime = buildInjectedAssets("zh").runtimeJsText;
+  const start = runtime.indexOf("function toneForRemaining(");
+  const end = runtime.indexOf("let __activePopover =", start);
+  assert.ok(start !== -1 && end > start, "missing getProviderQuota helpers in runtime");
+  const api = vm.runInNewContext(
+    `const getLang=()=>"zh", fmtDurShort=()=>"2h", fmtDurLong=()=>"2 小时", computeBurnForecast=()=>null, translateWindowLabel=s=>s;\n` +
+      runtime.slice(start, end) +
+      `\n({ toneForRemaining, extractWindows, pickWindowForModel, getProviderQuota })`,
+  );
+
+  // 1. Unified thresholds: 30% is ok (not warn), 20% is warn, 10% is danger
+  assert.equal(api.toneForRemaining(30), "ok");
+  assert.equal(api.toneForRemaining(21), "ok");
+  assert.equal(api.toneForRemaining(20), "warn");
+  assert.equal(api.toneForRemaining(11), "warn");
+  assert.equal(api.toneForRemaining(10), "danger");
+
+  // 2. Antigravity dual pool: Gemini 90% vs Claude 5% must never cross-read
+  const agyEntry = {
+    driverKind: "antigravity",
+    displayName: "Antigravity",
+    enabled: true,
+    usageLimits: {
+      windows: [
+        { id: "gemini-session", kind: "session", label: "Gemini", usedPercent: 10 },
+        { id: "claude-session", kind: "session", label: "Claude", usedPercent: 95 },
+      ],
+    },
+  };
+  const gemQ = api.getProviderQuota(agyEntry, "antigravity/gemini-4-neon", Date.now());
+  const claQ = api.getProviderQuota(agyEntry, "claude-opus-4-8", Date.now());
+  assert.equal(gemQ.remaining, 90);
+  assert.equal(gemQ.tone, "ok");
+  assert.equal(gemQ.poolLabel, "Gemini 池");
+  assert.equal(claQ.remaining, 5);
+  assert.equal(claQ.tone, "danger");
+  assert.equal(claQ.poolLabel, "Claude 池");
+
+  // 3. Unavailable / disabled / unauthenticated entries return null (never stale 100%)
+  assert.equal(
+    api.getProviderQuota({ ...agyEntry, usageLimits: { unavailable: { reason: "probeFailed" }, windows: [{ id: "gemini-session", usedPercent: 0 }] } }, "gemini-4-neon", Date.now()),
+    null,
+  );
+  assert.equal(api.getProviderQuota({ ...agyEntry, enabled: false }, "gemini-4-neon", Date.now()), null);
+  assert.equal(api.getProviderQuota({ ...agyEntry, auth: { status: "unauthenticated" } }, "gemini-4-neon", Date.now()), null);
+});
+
+test("v0.1.16 bundles patch cleanly: ChatView fragment composer, Claude settingsBaseUrl, Antigravity usageAccess/Keychain, and burn windowDurationMins", () => {
+  // 1. v0.1.16 ChatView composer form ending in `]}),` (wrapped in Fragment with sibling modal)
+  const v16Topbar = [
+    "function uN(e){return e.usageLimitsShowUsed}function originalQuota(){const a=Fc(uN),o=Xe();return a}",
+    "var Gk=(0,Z.memo)(function(e){let t=(0,Q.c)(1260),{composerDraftTarget:a,routeThreadRef:f,activeThread:v,activeThreadRuns:y,phase:p,x:1}=e;",
+    'let rm=(0,$.jsxs)(`form`,{"data-chat-composer-form":`true`,...cp,children:[lp,gp,(0,$.jsx)(`div`,{className:`relative`,children:(0,$.jsx)(`div`,{"data-chat-composer-main-surface":`true`,children:(0,$.jsxs)(`div`,{children:[Sp]})})})]}),im;',
+    "return(0,$.jsxs)($.Fragment,{children:[rm,im]})});",
+    "var xj=(0,Z.memo)(function(e){let t=(0,Q.c)(101),{activeThreadEnvironmentId:n}=e;return null});",
+    "let a0,Dv;t[589]!==ws?(Dv=Yd?(0,$.jsx)(Gk,{canOperateThread:b,reportedModelSelection:Oe,routeThreadRef:w,activeThread:Xr,activeThreadRuns:K?.runs??eI}):null):Dv=t[590];",
+    "const h=(0,$.jsx)(xj,{activeThreadEnvironmentId:Xr.environmentId,activeThreadId:Xr.id,usage:{providerInstanceId:gc,model:vc,providers:Vs,sources:Rs?.usageLimitSources??XF,contextWindow:El}});",
+    "const s={usage:n.usage?(0,$.jsx)(nN,{...e.usage,environmentId:e.environmentId}):null,context:n.context&&e.usage.contextWindow?(0,$.jsx)(oN,{usage:e.usage.contextWindow}):null};",
+  ].join("");
+  const patchedV16Topbar = patchChatTopbarBundle(v16Topbar);
+  assert.ok(patchedV16Topbar.includes("jsx)(__T3ComposerTelemetryStrip,"), "v0.1.16 composer strip must inject into fragment-wrapped form");
+  assert.ok(patchedV16Topbar.includes("jsx)(__T3LedQuotaSidebar,"), "v0.1.16 right sidebar quota must inject");
+  assert.ok(patchedV16Topbar.includes("jsx)(__T3ContextBreakdownSidebar,"), "v0.1.16 right sidebar context must inject");
+  assert.ok(patchedV16Topbar.includes("publishComposerLive"), "v0.1.16 publishComposerLive must inject");
+
+  // Render the injected components with a live copy of the upstream settings selector.
+  const helpers = patchedV16Topbar.slice(patchedV16Topbar.indexOf("const __T3_DIGITS="));
+  const settings = { usageLimitsShowUsed: false };
+  const render = (type, props) => ({ type: type.name || type, ...props });
+  const ctx = {
+    Z: { useState: init => [typeof init === "function" ? init() : init, () => {}], useEffect() {}, useMemo: fn => fn() },
+    $: { jsx: render, jsxs: render, Fragment: "fragment" }, Fc: select => select(settings), uN: e => e.usageLimitsShowUsed,
+    __t3QuotaUi: {
+      isZh: () => false,
+      splitSidebarWindows: () => ({ inline: [[win]], sibling: [win] }),
+      splitProviderWindows: () => ({ inline: [win], sibling: [] }),
+      computeWindowGauge: () => ({ remaining: 70, used: 30, timeRemaining: 60, tone: "ok", paceTone: "fast" }),
+    },
+  };
+  const win = { id: "session", usedPercent: 30 };
+  const props = { providers: [{ instanceId: "test", usageLimits: { windows: [win] } }] };
+  const components = vm.runInNewContext(helpers + "\n;[__T3LedQuotaSidebar,__T3ComposerTelemetryStrip]", ctx);
+  for (const showUsed of [false, true, false]) {
+    settings.usageLimitsShowUsed = showUsed;
+    const pct = showUsed ? 30 : 70;
+    const nodes = [];
+    for (const component of components) JSON.stringify(component(props), (_, value) => {
+      if (value?.type) nodes.push(value);
+      return value;
+    });
+    assert.deepEqual(nodes.filter(x => x.type === "__T3RollNum").map(x => x.value), [pct, pct, pct]);
+    assert.deepEqual(nodes.filter(x => x.type === "__T3WatchArc").map(x => x.remaining), [pct, pct]);
+    assert.equal(nodes.filter(x => x.className?.includes("t3-tel-led-cell ")).length, pct / 5);
+    assert.equal(nodes.find(x => x.className === "t3-tel-sib-bar").children.style.width, pct + "%");
+    assert.equal(nodes.find(x => x.className === "t3-tel-direction").children, showUsed ? "Used" : "Left");
+    assert.equal(nodes.find(x => x.className === "t3-tel-rate").children, "Fast pace");
+    assert.ok(!nodes.some(x => x.className?.includes("t3-tel-led-warn")));
+    assert.equal(nodes.find(x => x.className === "t3-tel-pace-needle").style.left, showUsed ? "40%" : "60%");
+  }
+
+  // 2. v0.1.16 Server: Claude settingsBaseUrl??, makeRuntime onAuthorizationUrl guard, usageAccess gate, Keychain probeUsage fallback
+  const v16Server = [
+    'const z=(g)=>g;let C=g.settingsBaseUrl??(yield*Vo(e,r,s)).ANTHROPIC_BASE_URL??s.ANTHROPIC_BASE_URL,w=Vre(C)!==void 0,T=w?URL.parse(C?.trim()??``)?.origin:void 0;ee=g.usageCheckedAt??c,te=g.usage?x:y,ne=null;const cl={usageLimits:ne?{...te,resetCredits:ne}:te};',
+    'const sync=f=>({pipe:()=>f});sync(()=>{e.signal});const profile={profileDirectory:ne,authMethod:a};',
+    'let we=yield*QM({instanceId:e,makeRuntime:xe,onAuthenticated:(e,t)=>ju(()=>De.onSignedIn).pipe(O(Ce(e,t))),onSignedOut:ju(()=>De.onSignedOut),x:1});',
+    'const XN=L(`makeAntigravityProvider`)(function*(e,t){let s=yield*mk({draft:d0,authRevision:0}),c=z(function*(){yield*K6(s);yield*nb(s,x=>({...x,draft:{...x.draft}}))});',
+    'let S=L(`AntigravityProvider.refreshUsage`)(function*(e=!1){if(!t.probeUsage||(yield*JN))return;if(!(yield*v))return yield*w;});',
+    'let el=yield*MS({resolveMaintenance:rm,enrichSnapshot:({publishSnapshot:p})=>st.pipe(rf(x=>t.stampIdentity(x.draft).pipe(fm(p))))});return el;});',
+    'const run=()=>{const tp=Tl({try:()=>new Promise((r)=>r())});const al=yield*hf([a],{concurrency:`unbounded`});const dp=yield*XN(s,{environment:T});};',
+  ].join("");
+  const patchedV16Srv = patchServerBundle(v16Server);
+  assert.ok(patchedV16Srv.includes('id:"custom_api"'), "v0.1.16 Claude settingsBaseUrl custom_api must match");
+  assert.ok(patchedV16Srv.includes("if(__ro&&__ro.onAuthorizationUrl)__t3PrepareAgySignIn()"), "v0.1.16 makeRuntime must not wipe tokens on sign-out");
+  assert.ok(patchedV16Srv.includes("if(!(yield*v))return yield*w;"), "v0.1.16 quota poller must honor live usageAccess gate");
+  assert.ok(patchedV16Srv.includes("yield*t.probeUsage"), "v0.1.16 quota poller must fall back to native Keychain probeUsage");
+
+  // 3. Runtime: burn forecast converts windowDurationMins & exposes attachLiquidGlassDocument for pop-out windows
+  const runtime = buildInjectedAssets("zh").runtimeJsText;
+  assert.ok(runtime.includes("windowDurationMins"), "computeBurnForecast must support v0.1.16 windowDurationMins");
+  assert.ok(runtime.includes("attachLiquidGlassDocument"), "runtime must expose attachLiquidGlassDocument for v0.1.16 pop-out windows");
+});
+
+test("quota pace and forecast stay separate from low balance warnings", () => {
+  const runtime = buildInjectedAssets("zh").runtimeJsText;
+  const durations = runtime.slice(runtime.indexOf("function fmtDurLong("), runtime.indexOf("function computeBurnForecast("));
+  const gauge = runtime.slice(runtime.indexOf("function computeWindowGauge("), runtime.indexOf("function formatProbeFailure("));
+  const compute = vm.runInNewContext(durations + gauge + "\ncomputeWindowGauge", { getLang: () => "zh" });
+  const hour = 3600000;
+  const read = (usedPercent, elapsed) => compute({
+    kind: "session", usedPercent, windowDurationMins: 300, resetsAt: new Date(5 * hour).toISOString(),
+  }, elapsed);
+  const fast = read(25, hour / 2);
+  assert.equal(fast.tone, "ok");
+  assert.equal(fast.paceTone, "fast");
+  assert.equal(fast.paceHint, "平均每小时消耗 50.0% · 预计 1小时30分 后用尽");
+  assert.equal(read(25, 60000).paceHint, "");
+  assert.equal(read(25, 2 * hour).paceHint, "平均每小时消耗 12.5%");
+  assert.equal(read(82, 4 * hour).tone, "warn");
+  assert.equal(read(92, 4 * hour).tone, "danger");
+  assert.equal(read(100, 5 * hour).paceHint, "");
+});
+
+test("center the shared chat lane between sidebars without changing narrow or preview placement", () => {
+  const src = 'function lane({container:e,preview:t,padding:n=48,maxChatWidth:r=768,maxHtmlPreviewWidth:i=r,minChatWidth:a=640,composerHeight:o=0,detailsCard:s=null,findBar:c=null}){let l=Math.max(0,Math.min(r,e.width-n*2)),u=s?s.left-32:e.width-n,d=Math.max(0,Math.min(l,u-n)),f=(e.width-d)/2,p=Math.max(n,Math.min(f,u-d)),m={left:p,width:d,insetStart:0,insetEnd:Math.max(0,e.width-p*2-d)};return m}';
+  const patched = patchChatLaneBundle(src);
+  assert.equal(patchChatLaneBundle(patched), patched);
+  const lane = vm.runInNewContext(patched + ";lane");
+  const original = vm.runInNewContext(src + ";lane");
+  for (const width of [1080, 1260, 1588, 2016]) {
+    const left = width - 292;
+    const opts = { container: { width }, detailsCard: { left }, maxChatWidth: 864 };
+    const chat = lane(opts);
+    assert.equal(chat.left * 2 + chat.width, left);
+    assert.equal(chat.insetEnd, width - left);
+    assert.ok(chat.width <= 864 && chat.left >= 48);
+    opts.preview = {};
+    assert.deepEqual({ ...lane(opts) }, { ...original(opts) });
+  }
+  for (const width of [360, 840, 1600]) {
+    const opts = { container: { width }, maxChatWidth: 864 };
+    assert.deepEqual({ ...lane(opts) }, { ...original(opts) });
+  }
+});
+
+test("Project Focus Sidebar patches default boringSidebarEnabled, native updater bridge, and focus toolbar cleanly", () => {
+  // 1. Settings schema default + persistent updater bridge
+  const settingsSrc =
+    "const cfg={boringSidebarEnabled:R.pipe(W(M(!1)))};" +
+    "function r6n(e,t=t6n){let n=m$!==`ready`||q3n>0;return n6n(async()=>{await t(e)}).catch(e=>{console.error(`${V3n} persist failed`,{operation:`persist`,...zM(e)})})}";
+  const patchedSettings = patchSidebarFocusSettingsBundle(settingsSrc);
+  assert.ok(patchedSettings.includes("boringSidebarEnabled:R.pipe(W(M(!0)))"), "boringSidebarEnabled must default to true");
+  assert.ok(patchedSettings.includes("globalThis.__t3NativeUpdateSettings=r6n;"), "native settings updater must be exposed");
+  assert.equal(patchSidebarFocusSettingsBundle(patchedSettings), patchedSettings, "settings patch must be idempotent");
+
+  // 2. Main sidebar focus toolbar + live/groups filtering + fold-all
+  const mainSrc = [
+    "function RN(e){return e.boringSidebarEnabled}",
+    "const s1=o&&!r.group&&Vl(n)?`working`:`active`;",
+    "const s2=u?Nf(o.map(e=>({...e,lastVisitedAt:1}))):null;",
+    "const s3={orderedThreadKeys:H.map(pM),threadByKey:new Map};",
+    "let de=Gs(RN),[ze,Be]=(0,Z.useState)(``),[Ve,He]=(0,Z.useState)(null);",
+    "let {pinnedThreads:Tn,draggableThreadKeys:En,activeThreads:On,workingThreads:kn,projectFolders:Gn,toggleProjectFolder:Kn,toggleProjectFolderShowAll:qn,threadByKey:Qn,sectionByThreadKey:tr,x:1}=_M();",
+    "let {outlines:xr,groupOutlines:Sr,groupOutlinesByGroup:Cr}=dk();",
+    "let Qo=(()=>{let a=[];for(let e of Gn){for(let r of e.threads)a.push(t(r,`active`,n));}switch(m){case`settled-placeholder`:a.push((0,Q.jsx)(Xj,{marker:`settled-placeholder`},`settled-placeholder`))}return a})(),z=1;",
+    "return (0,Q.jsx)(L_,{fixedHeader:(0,Q.jsx)(Qg,{className:`z-[1]`,children:(0,Q.jsx)(lj,{hasProjects:!0,isSearching:Rt,onClearSearch:xi})})});",
+  ].join("");
+  const patchedMain = patchSidebarFocusBundle(mainSrc);
+  assert.ok(patchedMain.includes("[__t3SbFilter,__t3SetSbFilter]=(0,Z.useState)(\"all\")"), "sidebar filter state must be injected");
+  assert.ok(patchedMain.includes('if(__t3SbFilter==="live")'), "live status filter must be injected");
+  assert.ok(patchedMain.includes('if(__t3SbFilter==="groups")'), "groups filter must be injected");
+  assert.ok(patchedMain.includes('"t3-sb-shelf"'), "pinned & active Glass shelf must be injected");
+  assert.ok(patchedMain.includes('"t3-sb-sec-projects"') && patchedMain.includes('"t3-sb-sec-solo"'), "4-tier Projects and Standalone sections must be injected");
+  assert.ok(patchedMain.includes("glass-sidebar-focus-seeded-v1"), "one-time Project Focus auto-seed must be present");
+  assert.ok(patchedMain.includes("jsx)(__T3SidebarFocusBar,{"), "focus toolbar must mount inside fixedHeader");
+  assert.ok(patchedMain.includes("globalThis.__t3NativeUpdateSettings({boringSidebarEnabled:Boolean(__next)})"), "view switcher must call native updater");
+  assert.equal(patchSidebarFocusBundle(patchedMain), patchedMain, "sidebar focus patch must be idempotent");
 });

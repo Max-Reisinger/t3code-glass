@@ -92,6 +92,7 @@ for dir in "${BACKUP_ROOT}"/*; do
   if [[ -d "${stage_app}/Contents/Resources/server-compile-cache" ]]; then
     rm -rf "${stage_app}/Contents/Resources/server-compile-cache/"* 2>/dev/null || true
   fi
+  rm -rf "${stage_app}/Contents/Resources/t3-glass"
   codesign --force --deep --sign - "${stage_app}"
   codesign --verify --deep --strict "${stage_app}"
 
