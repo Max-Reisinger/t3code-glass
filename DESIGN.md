@@ -80,11 +80,10 @@ Calibrated for macOS Retina Electron windows alongside `14px` chat prose:
 - **Timing & Curves (120Hz ProMotion Calibrated)**:
   - Hover / Active Gliders: `150ms` hover mist, `180ms` active capsule, `190ms` segmented pills (`cubic-bezier(0.22, 1, 0.36, 1)`).
   - Origin-Aware Menus & Popovers: `transform-origin: var(--transform-origin, top center)` with `180ms` `scale(0.94) → 1` reveal.
-  - Control Center Modal (`160ms` fog + `200ms` spring pop-in) & Sonner-Style Glass Toast (`220ms` bottom rise).
-  - Left Sidebar Tactile Loop: `180ms` chevron rotation, `150ms` folder-child reveal (`-4px → 0`), hover `+` pop-in (`scale(0.86) → 1`), and tactile press (`scale(0.92–0.985)`, `85ms`).
-- **Expressive Glass Motion (Performance-Tier & State Gated)**:
-  - **Platinum Breathing Rim Beam**: Slow conic-gradient perimeter orbit on active-working surfaces (`[data-t3-working="true"]` on Composer & Priority Shelf), automatically disabled in `Ultra` and idle states.
-  - **Organic Monochrome Liquid Silk Canvas**: Active only on empty welcome chat views or while AI is generating; automatically stops (`cancelAnimationFrame`) in reading/idle mode, hidden tabs, `Ultra`, or `prefers-reduced-motion: reduce`.
+  - Left Sidebar Tactile Loop: `180ms` chevron rotation, hover `+` pop-in (`scale(0.86) → 1`), and tactile press (`scale(0.92–0.985)`, `85ms`).
+- **Expressive Glass Motion (State Gated)**:
+  - **Platinum Breathing Rim Beam**: Slow conic-gradient perimeter orbit on active-working surfaces (`[data-t3-working="true"]` on Composer & Priority Shelf), automatically disabled in idle states.
+  - **Organic Monochrome Liquid Silk Canvas**: Active only on empty welcome chat views; automatically stops (`cancelAnimationFrame`) in populated chats, scrolling, hidden tabs, or `prefers-reduced-motion: reduce`.
 - **Accessibility Contract**:
   - Every `@keyframes` animation and motion transition MUST be neutralized inside `@media (prefers-reduced-motion: reduce)`.
 

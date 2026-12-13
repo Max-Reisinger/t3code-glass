@@ -2204,8 +2204,6 @@ ${__STARDUST_V9_CSS}
         rafId = 0;
         if (!doc.documentElement) return;
         if (doc.documentElement.dataset.t3Scrolling === "1") return;
-        const perf = doc.documentElement.dataset.t3Perf;
-        if (perf === "ultra" || perf === "balanced") return;
         const now = performance.now();
         if (now - lastAppliedAt < 34) return;
         if (Math.abs(lastX - lastAppliedX) < 5 && Math.abs(lastY - lastAppliedY) < 5) return;
@@ -2733,7 +2731,7 @@ ${__STARDUST_V9_CSS}
         doc.documentElement.getAttribute("data-theme") === "dark";
       const drawSilk = (ts) => {
         silkRaf = 0;
-        if (!silkCanvas || !silkHost || !silkHost.isConnected || doc.hidden || reducedMotion() || doc.documentElement.dataset.t3Perf === "ultra") {
+        if (!silkCanvas || !silkHost || !silkHost.isConnected || doc.hidden || reducedMotion()) {
           stopSilk();
           return;
         }
@@ -2792,7 +2790,7 @@ ${__STARDUST_V9_CSS}
         silkRaf = win.requestAnimationFrame(drawSilk);
       };
       const syncSilkState = () => {
-        if (doc.hidden || reducedMotion() || doc.documentElement.dataset.t3Perf === "ultra") {
+        if (doc.hidden || reducedMotion()) {
           stopSilk();
           return;
         }
@@ -2853,7 +2851,7 @@ ${__STARDUST_V9_CSS}
       on(doc, "visibilitychange", () => scheduleSilkCheck(50));
       const silkAttrObs = new MutationObserver(() => scheduleSilkCheck(50));
       if (doc.documentElement) {
-        silkAttrObs.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-t3-perf", "class", "data-theme"] });
+        silkAttrObs.observe(doc.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
       }
       disposers.push(() => {
         if (silkCheckTimer) win.clearTimeout(silkCheckTimer);
