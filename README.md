@@ -151,6 +151,7 @@ curl -fsSL https://raw.githubusercontent.com/Max-Reisinger/t3code-glass/main/uni
 
 ```text
 t3code-glass/
+├── DESIGN.md                        # 纯净无蓝液态玻璃视觉、动效与工程红线规范（面向 AI Agent）
 ├── install.sh                       # macOS 一键安装脚本（零依赖 3 秒补丁，支持 --update / --relaunch / --lang / --app）
 ├── uninstall.sh                     # macOS 一键无损还原脚本（基于 ~/.t3/quota-ui-backups 快照回滚）
 ├── checksums.sha256                 # 远程脚本与静态资源 SHA-256 完整性校验清单

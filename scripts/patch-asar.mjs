@@ -2126,7 +2126,10 @@ ${__STARDUST_V9_CSS}
     const win = doc.defaultView || (typeof window !== "undefined" ? window : null);
     let svg = null;
     let rafId = 0;
+    let scrollTimer = 0;
     let onMove = null;
+    let onScroll = null;
+    let onResize = null;
     let stopMotion = null;
     let cleaned = false;
     const cleanup = () => {
@@ -2136,7 +2139,14 @@ ${__STARDUST_V9_CSS}
       try {
         if (rafId && win && typeof win.cancelAnimationFrame === "function") win.cancelAnimationFrame(rafId);
         rafId = 0;
+        if (scrollTimer && win) win.clearTimeout(scrollTimer);
+        scrollTimer = 0;
         if (win && onMove) win.removeEventListener("pointermove", onMove);
+        if (win && onScroll) {
+          win.removeEventListener("wheel", onScroll, true);
+          win.removeEventListener("scroll", onScroll, true);
+        }
+        if (win && onResize) win.removeEventListener("resize", onResize);
         if (typeof stopMotion === "function") stopMotion();
         if (svg && svg.parentNode) svg.parentNode.removeChild(svg);
       } catch {}
@@ -2152,12 +2162,35 @@ ${__STARDUST_V9_CSS}
         doc.body.appendChild(svg);
       }
 
-      // RAF-throttled dynamic specular rim lighting for Model Picker, trigger capsule, right sidebar, composer, & left sidebar
+      // Passive Scroll-Active Fast-Path + Throttled Zero-Layout-Thrash Specular Rim Lighting
       let lastX = 0;
       let lastY = 0;
+      let lastAppliedX = -999;
+      let lastAppliedY = -999;
+      let lastAppliedAt = 0;
       let lastTarget = null;
-      const applySpecularVars = (el) => {
+      const rectCache = new WeakMap();
+      onResize = () => { lastAppliedX = -999; lastAppliedY = -999; };
+      onScroll = () => {
+        if (!doc.documentElement) return;
+        if (doc.documentElement.dataset.t3Scrolling !== "1") {
+          doc.documentElement.dataset.t3Scrolling = "1";
+        }
+        if (scrollTimer) win.clearTimeout(scrollTimer);
+        scrollTimer = win.setTimeout(() => {
+          scrollTimer = 0;
+          if (doc.documentElement) delete doc.documentElement.dataset.t3Scrolling;
+        }, 140);
+      };
+      const getCachedRect = (el, now) => {
+        const c = rectCache.get(el);
+        if (c && now - c.t < 450) return c.r;
         const r = el.getBoundingClientRect();
+        rectCache.set(el, { r, t: now });
+        return r;
+      };
+      const applySpecularVars = (el, now) => {
+        const r = getCachedRect(el, now);
         if (r.width <= 0 || r.height <= 0) return;
         const ox = Math.max(-50, Math.min(50, ((lastX - (r.left + r.width / 2)) / r.width) * 100));
         const oy = Math.max(-50, Math.min(50, ((lastY - (r.top + r.height / 2)) / r.height) * 100));
@@ -2169,19 +2202,30 @@ ${__STARDUST_V9_CSS}
       };
       const updateSpecular = () => {
         rafId = 0;
-        const pop = doc.querySelector('[data-slot="popover-popup"]:has([data-model-picker-content])');
-        if (pop) applySpecularVars(pop);
-        const sideCard = lastTarget && lastTarget.closest ? lastTarget.closest('[data-thread-details-card]') : null;
-        if (sideCard) applySpecularVars(sideCard);
-        const compHost = lastTarget && lastTarget.closest ? lastTarget.closest('[data-slot="composer-host"]') : null;
-        if (compHost) applySpecularVars(compHost);
-        const leftBar = lastTarget && lastTarget.closest ? lastTarget.closest('[data-slot="sidebar-inner"]') : null;
-        if (leftBar) applySpecularVars(leftBar);
-        const pill = lastTarget && lastTarget.closest
-          ? lastTarget.closest('[data-chat-provider-model-picker="true"], button:has([data-chat-provider-model-picker-label="true"]), [data-composer-model-trigger]')
-          : null;
+        if (!doc.documentElement) return;
+        if (doc.documentElement.dataset.t3Scrolling === "1") return;
+        const perf = doc.documentElement.dataset.t3Perf;
+        if (perf === "ultra" || perf === "balanced") return;
+        const now = performance.now();
+        if (now - lastAppliedAt < 34) return;
+        if (Math.abs(lastX - lastAppliedX) < 5 && Math.abs(lastY - lastAppliedY) < 5) return;
+        lastAppliedAt = now;
+        lastAppliedX = lastX;
+        lastAppliedY = lastY;
+        const tgt = lastTarget && lastTarget.closest ? lastTarget : null;
+        if (!tgt) return;
+        const mp = tgt.closest("[data-model-picker-content]");
+        const pop = mp ? mp.closest('[data-slot="popover-popup"]') : null;
+        if (pop) applySpecularVars(pop, now);
+        const sideCard = tgt.closest("[data-thread-details-card]");
+        if (sideCard) applySpecularVars(sideCard, now);
+        const compHost = tgt.closest('[data-slot="composer-host"]');
+        if (compHost) applySpecularVars(compHost, now);
+        const leftBar = tgt.closest('[data-slot="sidebar-inner"]');
+        if (leftBar) applySpecularVars(leftBar, now);
+        const pill = tgt.closest('[data-chat-provider-model-picker="true"], [data-composer-model-trigger]');
         if (pill) {
-          const pr = pill.getBoundingClientRect();
+          const pr = getCachedRect(pill, now);
           if (pr.width > 0) {
             const pox = Math.max(-50, Math.min(50, ((lastX - (pr.left + pr.width / 2)) / pr.width) * 100));
             pill.style.setProperty("--t3-lg-pill-angle", (135 + pox * 1.2).toFixed(1) + "deg");
@@ -2190,6 +2234,7 @@ ${__STARDUST_V9_CSS}
       };
       if (win) {
         onMove = (ev) => {
+          if (doc.documentElement && doc.documentElement.dataset.t3Scrolling === "1") return;
           lastX = ev.clientX;
           lastY = ev.clientY;
           lastTarget = ev.target;
@@ -2198,6 +2243,9 @@ ${__STARDUST_V9_CSS}
           }
         };
         win.addEventListener("pointermove", onMove, { passive: true });
+        win.addEventListener("wheel", onScroll, { passive: true, capture: true });
+        win.addEventListener("scroll", onScroll, { passive: true, capture: true });
+        win.addEventListener("resize", onResize, { passive: true });
         if (typeof document !== "undefined" && doc !== document) {
           stopMotion = initMicroMotionSuite(doc, win);
           win.addEventListener("pagehide", cleanup, { once: true });
@@ -2316,6 +2364,7 @@ ${__STARDUST_V9_CSS}
 
         host.addEventListener("pointerover", (ev) => {
           if (currentHost !== host || !hoverPill) return;
+          if (document.documentElement.dataset.t3Scrolling === "1") return;
           const row = resolveRow(ev.target, host);
           if (!row) {
             hoverPill.style.opacity = "0";
@@ -2666,6 +2715,152 @@ ${__STARDUST_V9_CSS}
         btn.setAttribute("data-t3-liquid-ripple", "true");
         win.setTimeout(() => btn.removeAttribute("data-t3-liquid-ripple"), 360);
       }, { passive: true });
+
+      // 7. Canvas UI Organic Monochrome Liquid Silk Wave (Empty Welcome ONLY · 1x DPR · 30fps · Zero Body MutationObserver)
+      let silkCanvas = null;
+      let silkHost = null;
+      let silkRaf = 0;
+      let silkPhase = 0;
+      let silkLastDraw = 0;
+      let silkPtrX = 0.5;
+      let silkPtrY = 0.5;
+      const stopSilk = () => {
+        if (silkRaf) { win.cancelAnimationFrame(silkRaf); silkRaf = 0; }
+        if (silkCanvas) silkCanvas.style.opacity = "0";
+      };
+      const isDarkDoc = () =>
+        doc.documentElement.classList.contains("dark") ||
+        doc.documentElement.getAttribute("data-theme") === "dark";
+      const drawSilk = (ts) => {
+        silkRaf = 0;
+        if (!silkCanvas || !silkHost || !silkHost.isConnected || doc.hidden || reducedMotion() || doc.documentElement.dataset.t3Perf === "ultra") {
+          stopSilk();
+          return;
+        }
+        if (doc.documentElement.dataset.t3Scrolling === "1") {
+          silkRaf = win.requestAnimationFrame(drawSilk);
+          return;
+        }
+        if (ts - silkLastDraw < 33) {
+          silkRaf = win.requestAnimationFrame(drawSilk);
+          return;
+        }
+        silkLastDraw = ts;
+        const ctx = silkCanvas.getContext("2d");
+        if (!ctx) return;
+        const w = silkHost.clientWidth;
+        const h = silkHost.clientHeight;
+        if (w < 120 || h < 120) {
+          silkRaf = win.requestAnimationFrame(drawSilk);
+          return;
+        }
+        if (silkCanvas.width !== w || silkCanvas.height !== h) {
+          silkCanvas.width = w;
+          silkCanvas.height = h;
+        }
+        ctx.clearRect(0, 0, w, h);
+        const dark = isDarkDoc();
+        silkPhase += 0.026;
+        const gx = w * (0.22 + silkPtrX * 0.56);
+        const gy = h * (0.18 + silkPtrY * 0.46);
+        const grad = ctx.createRadialGradient(gx, gy, 10, gx, gy, Math.max(w, h) * 0.42);
+        if (dark) {
+          grad.addColorStop(0, "rgba(255,255,255,0.085)");
+          grad.addColorStop(1, "rgba(255,255,255,0)");
+        } else {
+          grad.addColorStop(0, "rgba(15,23,42,0.055)");
+          grad.addColorStop(1, "rgba(15,23,42,0)");
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, w, h);
+        for (let b = 0; b < 4; b += 1) {
+          ctx.beginPath();
+          const baseY = h * (0.26 + b * 0.125);
+          const amp = 16 + b * 4;
+          for (let x = 0; x <= w; x += 14) {
+            const nx = x / w;
+            const pull = Math.exp(-Math.pow((nx - silkPtrX) * 2.8, 2)) * (silkPtrY - 0.5) * 24;
+            const y = baseY + Math.sin(nx * 4.6 + silkPhase + b * 1.25) * amp + Math.cos(nx * 2.7 - silkPhase * 0.68 + b) * (amp * 0.45) + pull;
+            if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.lineWidth = b === 0 ? 1.4 : 1.15;
+          ctx.strokeStyle = dark
+            ? "rgba(255,255,255," + (0.14 - b * 0.022).toFixed(3) + ")"
+            : "rgba(15,23,42," + (0.11 - b * 0.017).toFixed(3) + ")";
+          ctx.stroke();
+        }
+        silkRaf = win.requestAnimationFrame(drawSilk);
+      };
+      const syncSilkState = () => {
+        if (doc.hidden || reducedMotion() || doc.documentElement.dataset.t3Perf === "ultra") {
+          stopSilk();
+          return;
+        }
+        const host =
+          doc.querySelector('[data-chat-workspace-drop-target="true"]:not([data-side-chat-pane] *)') ||
+          doc.querySelector('[data-slot="sidebar-inset"]');
+        if (!host) {
+          stopSilk();
+          return;
+        }
+        const hasMessages = Boolean(host.querySelector("[data-user-message-bubble], .chat-markdown"));
+        if (hasMessages) {
+          stopSilk();
+          return;
+        }
+        if (silkHost !== host) {
+          if (silkCanvas && silkCanvas.parentElement) silkCanvas.remove();
+          silkHost = host;
+          silkCanvas = host.querySelector(":scope > canvas.t3-liquid-silk-canvas");
+          if (!silkCanvas) {
+            silkCanvas = doc.createElement("canvas");
+            silkCanvas.className = "t3-liquid-silk-canvas";
+            silkCanvas.setAttribute("data-quota-ui-managed", "true");
+            silkCanvas.setAttribute("aria-hidden", "true");
+            if (win.getComputedStyle(host).position === "static") host.style.position = "relative";
+            host.insertBefore(silkCanvas, host.firstChild);
+          }
+        }
+        if (silkCanvas) silkCanvas.style.opacity = "1";
+        if (!silkRaf) silkRaf = win.requestAnimationFrame(drawSilk);
+      };
+      let silkCheckTimer = 0;
+      const scheduleSilkCheck = (delayMs) => {
+        if (silkCheckTimer) win.clearTimeout(silkCheckTimer);
+        silkCheckTimer = win.setTimeout(() => {
+          silkCheckTimer = 0;
+          syncSilkState();
+        }, typeof delayMs === "number" ? delayMs : 160);
+      };
+      on(doc, "pointermove", (ev) => {
+        if (!silkHost || !silkRaf) return;
+        const r = silkHost.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          silkPtrX = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width));
+          silkPtrY = Math.max(0, Math.min(1, (ev.clientY - r.top) / r.height));
+        }
+      }, { passive: true });
+      on(doc, "click", (ev) => {
+        if (!ev.target || !ev.target.closest) return;
+        if (ev.target.closest('[data-sidebar-row], [data-thread-item], [data-slot="composer-host"] button[type="submit"], [data-app-sidebar] button')) {
+          scheduleSilkCheck(180);
+        }
+      }, { passive: true });
+      on(doc, "keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey && !ev.isComposing) scheduleSilkCheck(220);
+      }, { passive: true });
+      on(win, "popstate", () => scheduleSilkCheck(160));
+      on(doc, "visibilitychange", () => scheduleSilkCheck(50));
+      const silkAttrObs = new MutationObserver(() => scheduleSilkCheck(50));
+      if (doc.documentElement) {
+        silkAttrObs.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-t3-perf", "class", "data-theme"] });
+      }
+      disposers.push(() => {
+        if (silkCheckTimer) win.clearTimeout(silkCheckTimer);
+        silkAttrObs.disconnect();
+        stopSilk();
+      });
+      scheduleSilkCheck(450);
     } catch {}
     return () => {
       for (let i = 0; i < disposers.length; i += 1) {
@@ -2678,7 +2873,12 @@ ${__STARDUST_V9_CSS}
     initLiquidGlass();
     initInsporaSidebarGlider();
     initMicroMotionSuite();
-    const nativeMatches = () => typeof window.__t3NativeSetLocale === "function" && document.documentElement.lang === getLang();
+    const nativeMatches = () => {
+      if (typeof window.__t3NativeSetLocale !== "function") return false;
+      const docLang = (document.documentElement.lang || "").toLowerCase();
+      const cur = getLang();
+      return docLang === cur || (cur === "zh" && docLang.startsWith("zh")) || (cur === "en" && docLang.startsWith("en"));
+    };
     if (!nativeMatches()) applyDomI18n(document.body);
     let timer = 0;
     const pendingRoots = new Set();
@@ -4041,7 +4241,7 @@ export function patchSidebarFocusBundle(src) {
 
   // 1. Build 4-tier Project Focus hierarchy inside the un-memoized Qo thread list builder
   const isLiveExpr = `(__th=>Boolean(__th&&(${workingFn}(__th)||${statusFn}([__th])==="attention"||${statusFn}([__th])==="working")))`;
-  const pinSvgExpr = `(0,${jsxNs}.jsxs)("svg",{className:"t3-sb-shelf-pin",viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M12 17v5"}),(0,${jsxNs}.jsx)("path",{d:"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"})]})`;
+  const pinSvgExpr = `(0,${jsxNs}.jsxs)("svg",{className:"t3-sb-shelf-pin",viewBox:"0 0 16 16",fill:"none",stroke:"currentColor",strokeWidth:"1.2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M5.726 2.25 L10.274 2.25 C10.661 2.25 10.873 2.702 10.625 3 L10 3.75 L10 6.96 C10 7.148 10.066 7.329 10.185 7.473 L11.407 8.938 C11.841 9.459 11.47 10.25 10.792 10.25 L5.208 10.25 C4.53 10.25 4.159 9.459 4.593 8.938 L5.815 7.473 C5.934 7.329 6 7.148 6 6.96 L6 3.75 L5.375 3 C5.127 2.702 5.339 2.25 5.726 2.25 Z"}),(0,${jsxNs}.jsx)("line",{x1:"8",y1:"10.25",x2:"8",y2:"14.25"})]})`;
   const hierarchyReturnBlock =
     `const __t3Zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;` +
     `if(${foldersVar}!==null){` +
@@ -4054,7 +4254,8 @@ export function patchSidebarFocusBundle(src) {
     `if(__th.pinnedAt!=null||${isLiveExpr}(__th)){__shelfKeys.add(__k);__shelfThreads.push(__th);}` +
     `}` +
     `if(__shelfThreads.length>0){` +
-    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-shelf list-none","data-quota-ui-managed":"true",children:[` +
+    `const __shelfWorking=__shelfThreads.some(${isLiveExpr});` +
+    `__res.push((0,${jsxNs}.jsxs)("li",{className:"t3-sb-shelf list-none","data-t3-working":__shelfWorking?"true":"false","data-quota-ui-managed":"true",children:[` +
     `(0,${jsxNs}.jsxs)("div",{className:"t3-sb-shelf-head",children:[${pinSvgExpr},(0,${jsxNs}.jsx)("span",{children:__t3Zh?"置顶与进行中":"Pinned & Active"}),(0,${jsxNs}.jsx)("span",{className:"t3-sb-sec-cnt",children:__shelfThreads.length})]}),` +
     `(0,${jsxNs}.jsx)("ul",{className:"t3-sb-shelf-list",children:__shelfThreads.map(__th=>${rowRenderFn}(__th,${sectionByKeyVar}.get(${keyFn}(__th))||"active","folder:shelf"))})` +
     `]},"t3-sb-shelf"));` +
@@ -4119,9 +4320,10 @@ function __T3SidebarFocusBar({isProjectFocus,onToggleView}){
   const[,setTick]=(0,${reactNs}.useState)(0);
   (0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);
   (0,${reactNs}.useEffect)(()=>{try{const k="t3code:glass-sidebar-focus-seeded-v1";if(!window.localStorage.getItem(k)){window.localStorage.setItem(k,"1");if(!isProjectFocus&&typeof onToggleView==="function")onToggleView(!0)}}catch{}},[]);
+  (0,${reactNs}.useEffect)(()=>{try{document.documentElement.dataset.t3SbMode=isProjectFocus?"project":"stream"}catch{}},[isProjectFocus]);
   const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;
-  const treeSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.8",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M3 3v18h18"}),(0,${jsxNs}.jsx)("path",{d:"M7 10h6"}),(0,${jsxNs}.jsx)("path",{d:"M7 16h10"})]});
-  const streamSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.8",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("circle",{cx:"12",cy:"12",r:"9"}),(0,${jsxNs}.jsx)("path",{d:"M12 7v5l3 2"})]});
+  const treeSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 16 16",fill:"none",stroke:"currentColor",strokeWidth:"1.2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("path",{d:"M8.5 2.25 L9.086 2.25 C9.351 2.25 9.605 2.355 9.793 2.543 L10.207 2.957 C10.395 3.145 10.649 3.25 10.914 3.25 L13 3.25 C13.552 3.25 14 3.698 14 4.25 L14 6 C14 6.552 13.552 7 13 7 L8.5 7 C7.948 7 7.5 6.552 7.5 6 L7.5 3.25 C7.5 2.698 7.948 2.25 8.5 2.25 Z"}),(0,${jsxNs}.jsx)("path",{d:"M8.5 9.5 L9.086 9.5 C9.351 9.5 9.605 9.605 9.793 9.793 L10.207 10.207 C10.395 10.395 10.649 10.5 10.914 10.5 L13 10.5 C13.552 10.5 14 10.948 14 11.5 L14 13 C14 13.552 13.552 14 13 14 L8.5 14 C7.948 14 7.5 13.552 7.5 13 L7.5 10.5 C7.5 9.948 7.948 9.5 8.5 9.5 Z"}),(0,${jsxNs}.jsx)("path",{d:"M3 1.75 L3 9.75 C3 10.855 3.895 11.75 5 11.75 L7.5 11.75"}),(0,${jsxNs}.jsx)("line",{x1:"3",y1:"4.75",x2:"7.5",y2:"4.75"})]});
+  const streamSvg=(0,${jsxNs}.jsxs)("svg",{viewBox:"0 0 16 16",fill:"none",stroke:"currentColor",strokeWidth:"1.2",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:"6"}),(0,${jsxNs}.jsx)("path",{d:"M8 4.75 L8 8 L10.5 9.5"})]});
   const label=isProjectFocus?(zh?"切换到时间流视图":"Switch to Recent Stream View"):(zh?"切换到项目聚焦视图":"Switch to Project Focus View");
   return(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-sb-view-btn","data-t3-sidebar-focus-bar":"true","data-t3-sidebar-mode":isProjectFocus?"project":"stream","data-quota-ui-managed":"true",title:label,"aria-label":label,onClick:()=>onToggleView(!isProjectFocus),children:isProjectFocus?streamSvg:treeSvg})
 }
@@ -4223,7 +4425,7 @@ function patchPreviewPanelBundle(src) {
     () => `children:[${nextChildren}]`,
   );
 
-  out += `\nfunction __T3PreviewPinBtn({onCapture}){const[st,setSt]=(0,${reactNs}.useState)({active:!1,count:0});(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribePreviewPins)return;return globalThis.__t3QuotaUi.subscribePreviewPins(setSt)},[]);const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;return(0,${jsxNs}.jsxs)("div",{className:"inline-flex shrink-0 items-center gap-1","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-pin-bar-btn"+(st.active?" active":""),title:zh?"点击在预览页面扎图钉写修改意见":"Drop numbered pins on preview to annotate",onClick:ev=>globalThis.__t3QuotaUi?.togglePreviewPins?.(ev.currentTarget),children:zh?(st.active?"📌 退出批注":"📌 批注"):(st.active?"📌 Exit Pins":"📌 Pins")}),st.active?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-pin-bar-btn send",disabled:st.count===0,onClick:()=>globalThis.__t3QuotaUi?.sendPreviewPins?.(onCapture),children:zh?"发送 ("+st.count+")":"Send ("+st.count+")"}):null]})}\n`;
+  out += `\nfunction __T3PreviewPinBtn({onCapture}){const[st,setSt]=(0,${reactNs}.useState)({active:!1,count:0});(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribePreviewPins)return;return globalThis.__t3QuotaUi.subscribePreviewPins(setSt)},[]);const zh=globalThis.__t3QuotaUi?globalThis.__t3QuotaUi.isZh():!0;const pinIco=(0,${jsxNs}.jsxs)("svg",{width:13,height:13,viewBox:"0 0 16 16",fill:"none",stroke:"currentColor",strokeWidth:"1.25",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("path",{d:"M5.726 2.25 L10.274 2.25 C10.661 2.25 10.873 2.702 10.625 3 L10 3.75 L10 6.96 C10 7.148 10.066 7.329 10.185 7.473 L11.407 8.938 C11.841 9.459 11.47 10.25 10.792 10.25 L5.208 10.25 C4.53 10.25 4.159 9.459 4.593 8.938 L5.815 7.473 C5.934 7.329 6 7.148 6 6.96 L6 3.75 L5.375 3 C5.127 2.702 5.339 2.25 5.726 2.25 Z"}),(0,${jsxNs}.jsx)("line",{x1:"8",y1:"10.25",x2:"8",y2:"14.25"})]});return(0,${jsxNs}.jsxs)("div",{className:"inline-flex shrink-0 items-center gap-1","data-quota-ui-managed":"true",children:[(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-pin-bar-btn"+(st.active?" active":""),title:zh?"点击在预览页面扎图钉写修改意见":"Drop numbered pins on preview to annotate",onClick:ev=>globalThis.__t3QuotaUi?.togglePreviewPins?.(ev.currentTarget),children:[pinIco,(0,${jsxNs}.jsx)("span",{children:zh?(st.active?"退出批注":"批注"):(st.active?"Exit Pins":"Pins")})]}),st.active?(0,${jsxNs}.jsx)("button",{type:"button",className:"t3-pin-bar-btn send",disabled:st.count===0,onClick:()=>globalThis.__t3QuotaUi?.sendPreviewPins?.(onCapture),children:zh?"发送 ("+st.count+")":"Send ("+st.count+")"}):null]})}\n`;
   return out;
 }
 
