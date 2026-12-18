@@ -729,7 +729,8 @@ test("v0.1.16 bundles patch cleanly: ChatView fragment composer, Claude settings
     assert.deepEqual(nodes.filter(x => x.type === "__T3WatchArc").map(x => x.remaining), [pct, pct]);
     assert.equal(nodes.filter(x => x.className?.includes("t3-tel-led-cell ")).length, pct / 5);
     assert.equal(nodes.find(x => x.className === "t3-tel-sib-bar").children.style.width, pct + "%");
-    assert.equal(nodes.find(x => x.className === "t3-tel-direction").children, showUsed ? "Used" : "Left");
+    assert.ok(!nodes.some(x => x.className === "t3-tel-direction"));
+    assert.ok(nodes.find(x => x.className === "t3-tel-window").title.includes(showUsed ? "Used" : "Left"));
     assert.equal(nodes.find(x => x.className === "t3-tel-rate").children, "Fast pace");
     assert.ok(!nodes.some(x => x.className?.includes("t3-tel-led-warn")));
     assert.equal(nodes.find(x => x.className === "t3-tel-pace-needle").style.left, showUsed ? "40%" : "60%");
@@ -832,4 +833,391 @@ test("Project Focus Sidebar patches default boringSidebarEnabled, native updater
   assert.ok(patchedMain.includes("jsx)(__T3SidebarFocusBar,{"), "inline view switcher must mount inside fixedHeader");
   assert.ok(patchedMain.includes("globalThis.__t3NativeUpdateSettings({boringSidebarEnabled:Boolean(__next)})"), "view switcher must call native updater");
   assert.equal(patchSidebarFocusBundle(patchedMain), patchedMain, "sidebar focus patch must be idempotent");
+});
+
+test("Codex right sidebar groups weekly + 5-hour windows in one LED card for active and inactive providers and preserves weekly across sparse updates", () => {
+  const api = sidebarApi();
+  const ids = split => Array.from(split.inline, group => Array.from(group, w => w.id));
+  const primary = { id: "primary", kind: "session", label: "Session", windowDurationMins: 300, usedPercent: 12, resetsAt: "2026-12-14T08:00:00Z" };
+  const secondary = { id: "secondary", kind: "weekly", label: "Weekly", windowDurationMins: 10080, usedPercent: 28, resetsAt: "2026-12-20T08:00:00Z" };
+  const individual = { id: "individual", kind: "monthly", label: "Monthly credit limit", usedPercent: 5 };
+
+  const codex = { driver: "codex", usageLimits: { windows: [primary, secondary] } };
+  // Both active (maxInline=2) and inactive (maxInline=1) group [weekly, session] in a single card
+  assert.deepEqual(ids(api.splitSidebarWindows(codex, "gpt-5.4", 2)), [["secondary", "primary"]]);
+  assert.deepEqual(ids(api.splitSidebarWindows(codex, null, 1)), [["secondary", "primary"]]);
+  assert.deepEqual(api.splitSidebarWindows(codex, null, 1).sibling, []);
+  // Bottom composer bar (splitProviderWindows) remains untouched (session first, maxInline respected)
+  assert.deepEqual(Array.from(api.splitProviderWindows(codex, null, 1).inline, w => w.id), ["primary"]);
+
+  // Extra monthly credit limit stays in sibling while [weekly, session] stay grouped inline
+  const codexWithExtra = { driver: "codex", usageLimits: { windows: [primary, secondary, individual] } };
+  assert.deepEqual(ids(api.splitSidebarWindows(codexWithExtra, null, 1)), [["secondary", "primary"]]);
+  assert.deepEqual(api.splitSidebarWindows(codexWithExtra, null, 1).sibling.map(w => w.id), ["individual"]);
+
+  // Weekly-only and session-only snapshots degrade gracefully
+  const weeklyOnly = { driver: "codex", usageLimits: { windows: [secondary] } };
+  assert.deepEqual(ids(api.splitSidebarWindows(weeklyOnly, null, 1)), [["secondary"]]);
+  const sessionOnly = { driver: "codex", usageLimits: { windows: [primary] } };
+  assert.deepEqual(ids(api.splitSidebarWindows(sessionOnly, null, 1)), [["primary"]]);
+
+  // Sparse rolling update: __t3StabilizeQuotaProviders preserves non-expired cached weekly window
+  const stabFixture = patchChatTopbarBundle(`
+    var X=(0,R.memo)(function(e){let t=(0,Q.c)(2),{activeThreadEnvironmentId:a}=e;return ${JSON.stringify("x".repeat(160))}});
+    var C=(0,R.memo)(function(p){let t=(0,Q.c)(4),{composerDraftTarget:d,routeThreadRef:r,activeThread:at,activeThreadRuns:rn,phase:ph,z:z1}=p;return (0,J.jsx)("div",{children:(0,J.jsxs)("form",{"data-chat-composer-form":"true",...x,children:[h,(0,J.jsx)("div",{className:"relative",children:(0,J.jsx)(M.Main,{children:(0,J.jsx)("div",{children:null})})})]})});});
+    function View(e){let td=e.td,rn={activeThreadRuns:td?.runs??[]};const top=(0,J.jsx)(X,{activeThreadEnvironmentId:e.environmentId,activeThreadId:e.id,x:1});const comp=(0,J.jsx)(C,{canOperateThread:!0,routeThreadRef:e.ref,activeThread:e.at});const u={usage:{providerInstanceId:pid,providers:provs,sources:srcs,contextWindow:cw}};const side=[{usage:n.usage?(0,J.jsx)(OG,{...e.usage,environmentId:e.environmentId}):null,context:n.context&&e.usage.contextWindow?(0,J.jsx)(jG,{usage:e.usage.contextWindow}):null}];return [top,comp,u,side]}
+  `);
+  const fnStart = stabFixture.indexOf("const __T3_LAST_QUOTA_CACHE=");
+  const fnEnd = stabFixture.indexOf("function __T3RollNum(", fnStart);
+  assert.ok(fnStart !== -1 && fnEnd > fnStart, "stabilizer block must exist");
+  const stab = vm.runInNewContext(stabFixture.slice(fnStart, fnEnd) + "\n__t3StabilizeQuotaProviders");
+  const t0 = Date.parse("2026-12-14T04:00:00Z");
+  const fullProv = { instanceId: "codex-1", driver: "codex", enabled: true, auth: { status: "authenticated" }, usageLimits: { windows: [primary, secondary] } };
+  assert.equal(stab([fullProv], t0)[0].usageLimits.windows.length, 2);
+
+  // Sparse update omits secondary weekly window within 10-minute grace window -> preserved
+  const sparseProv = { ...fullProv, usageLimits: { windows: [primary] } };
+  const merged = stab([sparseProv], t0 + 60_000)[0];
+  assert.deepEqual(Array.from(merged.usageLimits.windows, w => w.id), ["primary", "secondary"]);
+
+  // Expired weekly resetsAt -> NOT resurrected
+  const expiredWeekly = { ...secondary, resetsAt: "2026-12-14T04:01:00Z" };
+  stab([{ ...fullProv, instanceId: "codex-2", usageLimits: { windows: [primary, expiredWeekly] } }], t0);
+  const afterReset = stab([{ ...fullProv, instanceId: "codex-2", usageLimits: { windows: [primary] } }], t0 + 120_000)[0];
+  assert.deepEqual(Array.from(afterReset.usageLimits.windows, w => w.id), ["primary"]);
+
+  // Logout / probeFailed still evicts cache immediately
+  const loggedOut = stab([{ ...fullProv, auth: { status: "unauthenticated" }, usageLimits: { windows: [] } }], t0 + 120_000)[0];
+  assert.equal(loggedOut.usageLimits.windows.length, 0);
+});
+
+test("Antigravity model catalog guards preserve existing models on degraded empty session/resume and configOptions updates", () => {
+  const srvFixture = `
+let te=L(\`AntigravityProvider.onSessionStarted\`)(function*(n,r,i){
+  let a=i?.resumed!==!0;
+  let w=G6(s,e=>{
+    let{message:i,...s}=e.draft,y={authRevision:e.authRevision+1,draft:{...s,installed:!0,status:\`ready\`,auth:{status:\`authenticated\`,email:v},checkedAt:m,models:buildAntigravityModelsFromSession(n.sessionSetupResult,u,{defaultModel:d,authoritative:a}),supportedRuntimeModes:g,supportsTextGeneration:p,...isOtherAccount(s.auth.email,v)?{usageLimits:void 0}:{}}};
+    return[s.supportedRuntimeModes,y]
+  });
+  return w;
+}),ne=L(\`AntigravityProvider.onConfigOptionsUpdated\`)(function*(e,t){
+  let n=t?.fromCatalogProbe===!0;
+  observeThinkingLevels(e,n);
+  let r=buildAntigravityModelsFromSession({configOptions:e},u,{defaultModel:d,authoritative:n});
+  yield*eb(s,e=>e.draft.auth.status!==\`authenticated\`||vu(e.draft.models,r)?yd():du({...e,draft:{...e.draft,models:r}}))
+});
+`;
+  const patchedSrv = patchServerBundle(srvFixture);
+  assert.ok(patchedSrv.includes("__t3AgyM"), "onSessionStarted empty-model guard must apply");
+  assert.ok(patchedSrv.includes("__t3AgyCfgGuard"), "onConfigOptionsUpdated empty-model guard must apply");
+  assert.equal(patchServerBundle(patchedSrv), patchedSrv, "server model guards must be idempotent");
+
+  // Execute patched onSessionStarted & onConfigOptionsUpdated in a lightweight sandbox
+  let updatedCount = 0;
+  const ctx = {
+    L: () => (fn) => fn,
+    G6: (_s, updater) => updater,
+    s: null,
+    u: new Map(),
+    d: "gemini-4-neon",
+    m: "2026-12-14T09:28:24.000Z",
+    g: ["full-access"],
+    p: true,
+    v: "user@example.com",
+    observeThinkingLevels: () => {},
+    isOtherAccount: (a, b) => Boolean(a && b && a !== b),
+    buildAntigravityModelsFromSession: (res) => res._models ?? [],
+    vu: () => false,
+    yd: () => "noop",
+    du: (x) => x,
+    eb: (_s, fn) => {
+      updatedCount += 1;
+      return [fn];
+    },
+  };
+  const { te, ne } = vm.runInNewContext(`${patchedSrv}\n({ te, ne })`, ctx);
+
+  const existingModels = [{ slug: "gemini-4-neon", name: "Gemini 4 Neon" }];
+  const existingState = {
+    authRevision: 1,
+    draft: { auth: { status: "authenticated", email: "user@example.com" }, models: existingModels, supportedRuntimeModes: ["full-access"] },
+  };
+
+  // 1. Degraded session/resume returning [] on same account preserves existingModels
+  const updaterEmpty = te({ sessionSetupResult: { _models: [] } }, null, { resumed: true }).next().value;
+  const [, nextEmpty] = updaterEmpty(existingState);
+  assert.deepEqual(nextEmpty.draft.models, existingModels);
+
+  // 2. Normal session returning fresh non-empty models replaces existingModels
+  const freshModels = [{ slug: "gemini-4-carbon", name: "Gemini 4 Carbon" }];
+  const updaterFresh = te({ sessionSetupResult: { _models: freshModels } }, null, { resumed: false }).next().value;
+  const [, nextFresh] = updaterFresh(existingState);
+  assert.deepEqual(nextFresh.draft.models, freshModels);
+
+  // 3. Switching Google account with empty models does NOT bleed old account's models
+  ctx.v = "other@example.com";
+  const updaterOther = te({ sessionSetupResult: { _models: [] } }, null, { resumed: false }).next().value;
+  const [, nextOther] = updaterOther(existingState);
+  assert.deepEqual(nextOther.draft.models, []);
+
+  // 4. onConfigOptionsUpdated returning [] short-circuits before calling eb
+  updatedCount = 0;
+  const genEmptyCfg = ne([], {});
+  assert.equal(genEmptyCfg.next().done, true);
+  assert.equal(updatedCount, 0);
+
+  // 5. onConfigOptionsUpdated returning non-empty models proceeds to update
+  ctx.buildAntigravityModelsFromSession = () => freshModels;
+  const genValidCfg = ne([{ id: "model" }], {});
+  genValidCfg.next();
+  assert.equal(updatedCount, 1);
+
+  // 6. runtimeLayer mergeProviderModels retains cached models even when status:"ready" + models:[]
+  const rtFixture = `
+const shouldRetainMissingProviderModels = () => false;
+const hasModelCapabilities = () => true;
+const retainSelectDefaults = (a) => a;
+const mergeProviderModels=(e,t,n)=>{let r=shouldRetainMissingProviderModels(e),i=new Set(e.updateRequiredModels?.map(e=>e.slug)),a=new Set(e.subProviders?.flatMap(e=>e.unavailableReason===void 0?[]:[e.name])),o=t.filter(e=>!e.isCustom&&!i.has(e.slug)&&!a.has(e.subProvider??\`\`));if(r&&n.length===0&&o.length>0)return o;let s=new Map(t.map(e=>[e.slug,e])),l=n.length>0&&!n.some(e=>e.isDefault===!0),u=n.map(e=>{let t=s.get(e.slug);if(!t)return e;return e}),d=new Set(n.map(e=>e.slug));return r?[...u,...o.filter(e=>!d.has(e.slug))]:u};
+`;
+  const patchedRt = patchQuotaPublisherBundle(rtFixture);
+  assert.ok(patchedRt.includes("__t3AgyRetainModels"), "mergeProviderModels Antigravity guard must apply");
+  assert.equal(patchQuotaPublisherBundle(patchedRt), patchedRt, "runtimeLayer model guard must be idempotent");
+  const mergeProviderModels = vm.runInNewContext(`${patchedRt}\nmergeProviderModels`);
+
+  const cached = [
+    { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false },
+    { slug: "gemini-4-carbon", name: "Gemini 4 Carbon", isCustom: false },
+  ];
+
+  // Post-restart degraded resume: status ready + authenticated + models:[] -> retains cached
+  assert.deepEqual(
+    mergeProviderModels({ driver: "antigravity", enabled: true, installed: true, status: "ready", auth: { status: "authenticated" } }, cached, []),
+    cached,
+  );
+  // Sign-out -> clears cleanly
+  assert.deepEqual(
+    mergeProviderModels({ driver: "antigravity", enabled: true, installed: true, status: "warning", auth: { status: "unauthenticated" } }, cached, []),
+    [],
+  );
+  // Disabled -> clears cleanly
+  assert.deepEqual(
+    mergeProviderModels({ driver: "antigravity", enabled: false, installed: true, status: "disabled", auth: { status: "authenticated" } }, cached, []),
+    [],
+  );
+  // Fresh non-empty catalog -> replaces cleanly (drops removed models)
+  assert.deepEqual(
+    mergeProviderModels({ driver: "antigravity", enabled: true, installed: true, status: "ready", auth: { status: "authenticated" } }, cached, [freshModels[0]]),
+    [freshModels[0]],
+  );
+  // Non-antigravity driver -> untouched
+  assert.deepEqual(
+    mergeProviderModels({ driver: "codex", enabled: true, installed: true, status: "ready", auth: { status: "authenticated" } }, cached, []),
+    [],
+  );
+});
+
+test("Inspora sidebar glider uses sidebar-content layout offsets (immune to FLIP transforms) and ignores aria-hidden ghost clones", () => {
+  const js = buildInjectedAssets("zh").runtimeJsText;
+  const start = js.indexOf("function initInsporaSidebarGlider()");
+  const end = js.indexOf("function initMicroMotionSuite(", start);
+  assert.ok(start !== -1 && end > start, "initInsporaSidebarGlider block must exist in injected runtime");
+  const gliderSrc = js.slice(start, end);
+
+  // Minimal DOM harness reproducing ScrollArea viewport -> sidebar-content -> sidebar-group -> ul -> rows
+  const rafQueue = [];
+  const resObservers = [];
+  const mutObservers = [];
+
+  class FakeStyle {
+    constructor() { this._map = new Map(); }
+    setProperty(k, v) { this._map.set(k, String(v)); this[k] = String(v); }
+    removeProperty(k) { this._map.delete(k); this[k] = ""; }
+  }
+  class FakeEl {
+    constructor(tag, attrs = {}) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = new Map(Object.entries(attrs));
+      this.children = [];
+      this.parentNode = null;
+      this.isConnected = true;
+      this.style = new FakeStyle();
+      this.className = "";
+      this.offsetLeft = 0;
+      this.offsetTop = 0;
+      this.offsetWidth = 0;
+      this.offsetHeight = 0;
+      this.offsetParent = null;
+      this.clientLeft = 0;
+      this.clientTop = 0;
+      this.scrollLeft = 0;
+      this.scrollTop = 0;
+      this._rect = { left: 0, top: 0, width: 0, height: 0 };
+      this._listeners = new Map();
+    }
+    get firstChild() { return this.children[0] || null; }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    matches(sel) {
+      return sel.split(",").map(s => s.trim()).some(part => {
+        if (part.startsWith(":scope > .")) return this.className.split(/\s+/).includes(part.slice(10));
+        if (part.startsWith(".")) return this.className.split(/\s+/).includes(part.slice(1));
+        const attrMatches = [...part.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)];
+        if (attrMatches.length === 0) return false;
+        return attrMatches.every(([, k, v]) => (v === undefined ? this.attrs.has(k) : this.attrs.get(k) === v));
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const visit = (node) => {
+        for (const ch of node.children) {
+          if (sel.startsWith(":scope > ")) {
+            if (ch.matches(sel)) out.push(ch);
+          } else {
+            if (ch.matches(sel)) out.push(ch);
+            visit(ch);
+          }
+        }
+      };
+      visit(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    getBoundingClientRect() { return this._rect; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this._listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+  }
+
+  const sidebar = new FakeEl("div", { "data-slot": "sidebar", "data-side": "left" });
+  const viewport = new FakeEl("div", { "data-slot": "scroll-area-viewport" });
+  const content = new FakeEl("div", { "data-slot": "sidebar-content" });
+  const group = new FakeEl("div", { "data-sidebar": "group" });
+  group.offsetLeft = 0;
+  group.offsetTop = 8;
+  group.offsetWidth = 240;
+  group.offsetHeight = 400;
+  group.offsetParent = content;
+
+  // Exiting wD FLIP ghost clone placed BEFORE real active row in DOM order
+  const ghostLi = new FakeEl("li", { "aria-hidden": "true", inert: "" });
+  const ghostRow = new FakeEl("div", { "data-sidebar-row": "thread-1", "aria-current": "page" });
+  ghostRow.offsetLeft = 24;
+  ghostRow.offsetTop = 20;
+  ghostRow.offsetWidth = 208;
+  ghostRow.offsetHeight = 33;
+  ghostRow.offsetParent = group;
+  ghostLi.appendChild(ghostRow);
+
+  // Real active row whose visual getBoundingClientRect is shifted -48px mid-FLIP animation,
+  // while its true untransformed layout offsetTop is 116px (inside group at offsetTop=8 -> total y=124px)
+  const activeLi = new FakeEl("li", { "data-thread-item": "thread-1" });
+  const activeRow = new FakeEl("div", { "data-sidebar-row": "thread-1", "aria-current": "page" });
+  activeRow.offsetLeft = 24;
+  activeRow.offsetTop = 116;
+  activeRow.offsetWidth = 208;
+  activeRow.offsetHeight = 33;
+  activeRow.offsetParent = group;
+  activeRow._rect = { left: 24, top: 76, width: 208, height: 33 }; // mid-FLIP visual rect (wrong by -48px!)
+  activeLi.appendChild(activeRow);
+
+  group.appendChild(ghostLi);
+  group.appendChild(activeLi);
+  content.appendChild(group);
+  viewport.appendChild(content);
+  sidebar.appendChild(viewport);
+
+  const flushRaf = () => {
+    while (rafQueue.length) {
+      const fn = rafQueue.shift();
+      fn();
+    }
+  };
+
+  const sandbox = {
+    window: {
+      matchMedia: () => ({ matches: false }),
+      requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+      cancelAnimationFrame: () => {},
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      addEventListener: () => {},
+    },
+    document: {
+      documentElement: { dataset: {} },
+      querySelector: (sel) => (sidebar.matches(sel) ? sidebar : null),
+      createElement: (tag) => new FakeEl(tag),
+      addEventListener: () => {},
+      fonts: null,
+    },
+    MutationObserver: class {
+      constructor(cb) { this.cb = cb; mutObservers.push(this); }
+      observe() {}
+      disconnect() {}
+    },
+    ResizeObserver: class {
+      constructor(cb) { this.cb = cb; this.targets = []; resObservers.push(this); }
+      observe(el) { this.targets.push(el); }
+      disconnect() { this.targets = []; }
+    },
+  };
+
+  vm.runInNewContext(`${gliderSrc}\ninitInsporaSidebarGlider();`, sandbox);
+  flushRaf();
+
+  // 1. Attached to sidebar-content (not scroll-area-viewport) and preserved group as firstChild
+  assert.equal(content.getAttribute("data-t3-glider-ready"), "true");
+  assert.equal(viewport.getAttribute("data-t3-glider-ready"), null);
+  assert.equal(content.firstChild, group, "pills must be appended so [data-sidebar=group]:first-child stays intact");
+
+  const activePill = content.querySelector(":scope > .t3-inspora-active-pill");
+  assert.ok(activePill, "active pill must be mounted inside sidebar-content");
+
+  // 2. Ignored aria-hidden ghostRow (y=28) AND ignored mid-FLIP getBoundingClientRect (y=76);
+  //    locked onto true layout coordinate y = group.offsetTop(8) + activeRow.offsetTop(116) = 124.0px
+  assert.equal(activePill.style.transform, "translate3d(24.0px,124.0px,0)");
+  assert.equal(activePill.style.width, "208.0px");
+  assert.equal(activePill.style.height, "33.0px");
+  assert.equal(activePill.style.opacity, "1");
+
+  // 3. Working Shelf card inserted above pushes activeRow down by 72px -> ResizeObserver on sidebar-content re-syncs
+  activeRow.offsetTop = 188;
+  assert.ok(resObservers.some(o => o.targets.includes(content)), "ResizeObserver must observe sidebar-content");
+  for (const o of resObservers) if (o.targets.includes(content)) o.cb();
+  flushRaf();
+  assert.equal(activePill.style.transform, "translate3d(24.0px,196.0px,0)");
 });

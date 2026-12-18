@@ -1262,14 +1262,10 @@ button.t3-tel-btn-danger:hover {
 .t3-tel-window + .t3-tel-window {
   margin-top: 3px;
 }
-.t3-tel-direction,
 .t3-tel-rate {
   flex: none;
   font: 500 11px/1.3 var(--font-sans, system-ui);
   white-space: nowrap;
-  color: var(--v9-fg-2);
-}
-.t3-tel-rate {
   color: var(--v9-warn);
 }
 .t3-tel-pace-needle {
