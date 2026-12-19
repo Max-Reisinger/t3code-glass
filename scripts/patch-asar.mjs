@@ -243,10 +243,10 @@ export function buildInjectedAssets(defaultLang = "zh") {
 .t3-burn-badge {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
+  gap: 0.32rem;
   max-width: 100%;
-  padding: 0.16rem 0.5rem;
-  border-radius: 0.4rem;
+  padding: 0.16rem 0.48rem;
+  border-radius: 6px;
   border: 1px solid transparent;
   font-size: 11px;
   line-height: 1.3;
@@ -255,6 +255,14 @@ export function buildInjectedAssets(defaultLang = "zh") {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.t3-burn-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+  opacity: 0.9;
 }
 .t3-burn-ok {
   color: #10b981;
@@ -552,14 +560,14 @@ ${__STARDUST_V9_CSS}
     if (remaining >= 99) {
       return {
         tone: "ok",
-        text: zh ? "✨ 满血可用" : "✨ Full capacity",
+        text: zh ? "满血可用" : "Full capacity",
         title: zh ? "当前窗口额度几乎未消耗" : "Window quota is at full capacity"
       };
     }
     if (remaining <= 0) {
       return {
         tone: "danger",
-        text: zh ? "🛑 已触顶 · 等待重置" : "🛑 Depleted · awaiting reset",
+        text: zh ? "已触顶 · 等待重置" : "Depleted · awaiting reset",
         title: zh ? "当前窗口额度已耗尽" : "Window quota is depleted"
       };
     }
@@ -578,7 +586,7 @@ ${__STARDUST_V9_CSS}
       const tone = remaining >= 50 ? "ok" : remaining >= 20 ? "warn" : "danger";
       return {
         tone,
-        text: zh ? (remaining >= 50 ? "✅ 节奏平稳 · 余量充足" : remaining >= 20 ? "⚡ 注意消耗节奏" : "🔥 余量偏低") : (remaining >= 50 ? "✅ Healthy headroom" : remaining >= 20 ? "⚡ Watch pace" : "🔥 Low quota"),
+        text: zh ? (remaining >= 50 ? "节奏平稳 · 余量充足" : remaining >= 20 ? "注意消耗节奏" : "余量偏低") : (remaining >= 50 ? "Healthy headroom" : remaining >= 20 ? "Watch pace" : "Low quota"),
         title: ""
       };
     }
@@ -587,7 +595,7 @@ ${__STARDUST_V9_CSS}
     if (elapsedMs < 120000) {
       return {
         tone: "ok",
-        text: zh ? "✨ 新窗口刚重置" : "✨ Fresh window",
+        text: zh ? "新窗口刚重置" : "Fresh window",
         title: zh ? "窗口刚刚开始，暂无足够消耗样本" : "Window just reset"
       };
     }
@@ -599,7 +607,7 @@ ${__STARDUST_V9_CSS}
       const tone = ttfMs < remMs * 0.5 || remaining <= 20 ? "danger" : "warn";
       return {
         tone,
-        text: zh ? "⚡ 消耗偏快 · 约 " + durStr + " 后触顶" : "⚡ Fast · ~" + durStr + " to cap",
+        text: zh ? "消耗偏快 · 约 " + durStr + " 后触顶" : "Fast · ~" + durStr + " to cap",
         title: zh
           ? "按当前消耗速率，预计将在重置前约 " + durStr + " 耗尽额度"
           : "At current burn rate, quota will hit 0% in ~" + durStr + " before reset"
@@ -609,7 +617,7 @@ ${__STARDUST_V9_CSS}
     const projectedLeft = Math.max(0, Math.min(100, Math.round(remaining - ratePerMs * remMs)));
     return {
       tone: "ok",
-      text: zh ? "✅ 节奏平稳 · 重置前够用 (余~" + projectedLeft + "%)" : "✅ Steady · ~" + projectedLeft + "% at reset",
+      text: zh ? "节奏平稳 · 重置前够用 (余~" + projectedLeft + "%)" : "Steady · ~" + projectedLeft + "% at reset",
       title: zh
         ? "按当前速率，窗口重置时预计仍剩约 " + projectedLeft + "%"
         : "At current burn rate, ~" + projectedLeft + "% will remain at reset"
@@ -827,6 +835,26 @@ ${__STARDUST_V9_CSS}
 
     let state = { loading: true, cleaning: false, error: "", data: null, selected: new Set(), result: null };
 
+    const makeLinearIcon = (size, pathDs) => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("width", String(size));
+      svg.setAttribute("height", String(size));
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.8");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      svg.style.flexShrink = "0";
+      for (let i = 0; i < pathDs.length; i += 1) {
+        const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+        p.setAttribute("d", pathDs[i]);
+        svg.appendChild(p);
+      }
+      return svg;
+    };
+
     function render() {
       modal.replaceChildren();
       const head = __el(
@@ -835,7 +863,12 @@ ${__STARDUST_V9_CSS}
         __el(
           "div",
           null,
-          __el("div", { style: "font-size:15px;font-weight:700;", text: zh ? "🧹 macOS 磁盘缓存清理中心" : "🧹 macOS Disk Cache Cleaner" }),
+          __el(
+            "div",
+            { style: "display:flex;align-items:center;gap:7px;font-size:15px;font-weight:700;" },
+            makeLinearIcon(16, ["M3 6h18", "M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2", "M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6", "M10 11v6", "M14 11v6"]),
+            zh ? "macOS 磁盘缓存清理中心" : "macOS Disk Cache Cleaner"
+          ),
           __el("div", { style: "font-size:11.5px;color:var(--v9-fg-2);margin-top:2px;", text: zh ? "先预览各目录占用再确认清理 · 绝不触碰会话数据库、项目与账号凭证" : "Preview exact sizes before cleaning · never touches databases, threads, or auth tokens" })
         )
       );
@@ -864,10 +897,13 @@ ${__STARDUST_V9_CSS}
       }
       if (state.result) {
         const ok = document.createElement("div");
-        ok.style.cssText = "padding:10px 12px;border-radius:10px;margin-bottom:10px;background:var(--v9-ok-bg);color:var(--v9-ok);font-size:12px;font-weight:600;";
-        ok.textContent = zh
-          ? "✅ 清理完成：已释放 " + fmtBytes(state.result.freedBytes) + "（共清理 " + state.result.removedFiles + " 个缓存文件）"
-          : "✅ Cleaned " + fmtBytes(state.result.freedBytes) + " (" + state.result.removedFiles + " files removed)";
+        ok.style.cssText = "display:flex;align-items:center;gap:7px;padding:10px 12px;border-radius:8px;margin-bottom:10px;background:var(--v9-ok-bg);color:var(--v9-ok);font-size:12px;font-weight:600;";
+        ok.appendChild(makeLinearIcon(14, ["M20 6 9 17l-5-5"]));
+        ok.appendChild(document.createTextNode(
+          zh
+            ? "清理完成：已释放 " + fmtBytes(state.result.freedBytes) + "（共清理 " + state.result.removedFiles + " 个缓存文件）"
+            : "Cleaned " + fmtBytes(state.result.freedBytes) + " (" + state.result.removedFiles + " files removed)"
+        ));
         modal.appendChild(ok);
       }
 
@@ -2138,9 +2174,11 @@ ${__STARDUST_V9_CSS}
     let svg = null;
     let rafId = 0;
     let scrollTimer = 0;
+    let typingUntil = 0;
     let onMove = null;
     let onScroll = null;
     let onResize = null;
+    let onKey = null;
     let stopMotion = null;
     let cleaned = false;
     const cleanup = () => {
@@ -2158,6 +2196,7 @@ ${__STARDUST_V9_CSS}
           win.removeEventListener("scroll", onScroll, true);
         }
         if (win && onResize) win.removeEventListener("resize", onResize);
+        if (win && onKey) win.removeEventListener("keydown", onKey, true);
         if (typeof stopMotion === "function") stopMotion();
         if (svg && svg.parentNode) svg.parentNode.removeChild(svg);
       } catch {}
@@ -2216,6 +2255,7 @@ ${__STARDUST_V9_CSS}
         if (!doc.documentElement) return;
         if (doc.documentElement.dataset.t3Scrolling === "1") return;
         const now = performance.now();
+        if (typingUntil > 0 && now < typingUntil) return;
         if (now - lastAppliedAt < 34) return;
         if (Math.abs(lastX - lastAppliedX) < 5 && Math.abs(lastY - lastAppliedY) < 5) return;
         lastAppliedAt = now;
@@ -2242,8 +2282,13 @@ ${__STARDUST_V9_CSS}
         }
       };
       if (win) {
+        onKey = (ev) => {
+          if (!ev || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+          typingUntil = performance.now() + 180;
+        };
         onMove = (ev) => {
           if (doc.documentElement && doc.documentElement.dataset.t3Scrolling === "1") return;
+          if (typingUntil > 0 && performance.now() < typingUntil) return;
           lastX = ev.clientX;
           lastY = ev.clientY;
           lastTarget = ev.target;
@@ -2252,6 +2297,7 @@ ${__STARDUST_V9_CSS}
           }
         };
         win.addEventListener("pointermove", onMove, { passive: true });
+        win.addEventListener("keydown", onKey, { passive: true, capture: true });
         win.addEventListener("wheel", onScroll, { passive: true, capture: true });
         win.addEventListener("scroll", onScroll, { passive: true, capture: true });
         win.addEventListener("resize", onResize, { passive: true });
@@ -2658,12 +2704,26 @@ ${__STARDUST_V9_CSS}
         if (msgObsTimer) { win.clearTimeout(msgObsTimer); msgObsTimer = 0; }
       };
       disposers.push(stopMsgObs);
+      const hasOpenComposerPopup = () => {
+        const popups = doc.querySelectorAll(
+          '[data-composer-command-drawer], [data-slot="combobox-popup"], [data-slot="autocomplete-popup"], [data-suggestion-menu], [role="listbox"]'
+        );
+        for (let i = 0; i < popups.length; i += 1) {
+          const p = popups[i];
+          if (!p || !p.isConnected) continue;
+          if (p.closest && p.closest("[data-model-picker-content]")) continue;
+          if (p.hasAttribute("hidden") || p.getAttribute("aria-hidden") === "true" || p.hasAttribute("data-closed")) continue;
+          if (p.offsetWidth > 0 && p.offsetHeight > 0) return true;
+        }
+        return false;
+      };
       const triggerSendPulse = (composerHost) => {
         if (reducedMotion()) return;
-        freshWindowUntil = performance.now() + 1200;
         const submitBtn = composerHost && composerHost.querySelector
           ? composerHost.querySelector('[data-chat-composer-footer="true"] button[type="submit"]')
           : doc.querySelector('[data-slot="composer-host"] [data-chat-composer-footer="true"] button[type="submit"]');
+        if (submitBtn && (submitBtn.disabled || submitBtn.getAttribute("aria-disabled") === "true")) return;
+        freshWindowUntil = performance.now() + 1200;
         if (submitBtn) {
           submitBtn.removeAttribute("data-t3-submit-lift");
           void submitBtn.offsetWidth;
@@ -2690,7 +2750,11 @@ ${__STARDUST_V9_CSS}
             }
           }
         });
-        if (doc.body) msgObs.observe(doc.body, { childList: true, subtree: true });
+        const observeRoot =
+          doc.querySelector("[data-chat-column]") ||
+          doc.querySelector('[data-slot="sidebar-inset"]') ||
+          doc.body;
+        if (observeRoot) msgObs.observe(observeRoot, { childList: true, subtree: true });
         msgObsTimer = win.setTimeout(stopMsgObs, 1250);
       };
       on(doc, "click", (ev) => {
@@ -2700,10 +2764,161 @@ ${__STARDUST_V9_CSS}
         if (submitBtn) triggerSendPulse(submitBtn.closest('[data-slot="composer-host"]'));
       }, { passive: true });
       on(doc, "keydown", (ev) => {
-        if (ev.key !== "Enter" || ev.shiftKey || ev.isComposing) return;
+        if (ev.key !== "Enter" || ev.shiftKey || ev.ctrlKey || ev.altKey || ev.metaKey || ev.isComposing) return;
         const host = ev.target && ev.target.closest ? ev.target.closest('[data-slot="composer-host"]') : null;
-        if (host) triggerSendPulse(host);
+        if (!host || hasOpenComposerPopup()) return;
+        const submitBtn = host.querySelector('[data-chat-composer-footer="true"] button[type="submit"]');
+        if (!submitBtn || submitBtn.disabled || submitBtn.getAttribute("aria-disabled") === "true") return;
+        triggerSendPulse(host);
       }, { passive: true });
+
+      // 3. Cross-Thread & Page Route 240ms Micro-Reveal (inner non-glass content ONLY, zero idle)
+      const getRouteSig = () => {
+        if (!win.location) return "";
+        return (win.location.pathname || "") + "|" + (win.location.search || "") + "|" + (win.location.hash || "");
+      };
+      let lastRouteSig = getRouteSig();
+      let threadEnterTimer = 0;
+      let lastRevealedEl = null;
+      const clearReveal = () => {
+        if (threadEnterTimer) { win.clearTimeout(threadEnterTimer); threadEnterTimer = 0; }
+        if (lastRevealedEl) {
+          try { lastRevealedEl.removeAttribute("data-t3-thread-enter"); } catch {}
+          lastRevealedEl = null;
+        }
+      };
+      disposers.push(clearReveal);
+      const pickRevealTarget = () => {
+        const tl =
+          doc.querySelector("[data-chat-column] [data-timeline-root]") ||
+          doc.querySelector("[data-timeline-root]");
+        if (tl && !tl.querySelector('[data-slot="composer-host"], [data-thread-details-card]')) return tl;
+        const inset = doc.querySelector('[data-slot="sidebar-inset"]');
+        if (!inset) return null;
+        const main = inset.querySelector("main") || inset.querySelector('[data-slot="scroll-area-viewport"] > div');
+        if (main && !main.querySelector('[data-slot="composer-host"], [data-thread-details-card]')) return main;
+        return null;
+      };
+      const checkThreadSwitchReveal = () => {
+        const curSig = getRouteSig();
+        if (!curSig || curSig === lastRouteSig) return;
+        lastRouteSig = curSig;
+        if (reducedMotion()) return;
+        const applyReveal = () => {
+          const target = pickRevealTarget();
+          if (!target) return;
+          clearReveal();
+          void target.offsetWidth;
+          target.setAttribute("data-t3-thread-enter", "true");
+          lastRevealedEl = target;
+          threadEnterTimer = win.setTimeout(() => {
+            threadEnterTimer = 0;
+            if (lastRevealedEl === target) {
+              target.removeAttribute("data-t3-thread-enter");
+              lastRevealedEl = null;
+            }
+          }, 270);
+        };
+        win.requestAnimationFrame(applyReveal);
+      };
+      if (win.history && typeof win.history.pushState === "function" && !win.history._t3MotionHooked) {
+        const origPush = win.history.pushState.bind(win.history);
+        win.history.pushState = function () {
+          const res = origPush.apply(win.history, arguments);
+          checkThreadSwitchReveal();
+          win.setTimeout(scanSegmentedGroups, 120);
+          return res;
+        };
+        win.history._t3MotionHooked = true;
+      }
+      on(win, "hashchange", () => {
+        checkThreadSwitchReveal();
+        win.setTimeout(scanSegmentedGroups, 120);
+      });
+
+      // Shared offsetParent layout box helper for segmented & model-picker gliders.
+      // Immune to ancestor popover scale(0.94 -> 1) entrance transforms while still honoring
+      // inline translateY/translate3d offsets used by virtualized option rows.
+      const parseInlineTranslate = (el) => {
+        const tf = el && el.style ? el.style.transform : "";
+        if (!tf || tf === "none") return { tx: 0, ty: 0 };
+        const m3 = tf.match(/translate3d\\(([-+0-9.]+)px,\\s*([-+0-9.]+)px/);
+        if (m3) return { tx: parseFloat(m3[1]) || 0, ty: parseFloat(m3[2]) || 0 };
+        const m2 = tf.match(/translate\\(([-+0-9.]+)px(?:,\\s*([-+0-9.]+)px)?/);
+        if (m2) return { tx: parseFloat(m2[1]) || 0, ty: parseFloat(m2[2] || "0") || 0 };
+        const my = tf.match(/translateY\\(([-+0-9.]+)px/);
+        const mx = tf.match(/translateX\\(([-+0-9.]+)px/);
+        return {
+          tx: mx ? (parseFloat(mx[1]) || 0) : 0,
+          ty: my ? (parseFloat(my[1]) || 0) : 0,
+        };
+      };
+      const measureLayoutBox = (el, host) => {
+        if (!el || !host || !el.isConnected || !host.contains(el)) return null;
+        const w = el.offsetWidth;
+        const h = el.offsetHeight;
+        if (w <= 0 || h <= 0) return null;
+        let x = 0;
+        let y = 0;
+        let cur = el;
+        let reached = false;
+        let guard = 0;
+        while (cur && cur !== host && guard++ < 32) {
+          const tr = parseInlineTranslate(cur);
+          x += (cur.offsetLeft || 0) + tr.tx;
+          y += (cur.offsetTop || 0) + tr.ty;
+          const parent = cur.offsetParent;
+          if (!parent) break;
+          if (parent === host) {
+            reached = true;
+            break;
+          }
+          if (!host.contains(parent)) break;
+          x += (parent.clientLeft || 0) - (parent.scrollLeft || 0);
+          y += (parent.clientTop || 0) - (parent.scrollTop || 0);
+          cur = parent;
+        }
+        if (reached) {
+          return { x, y, width: w, height: h };
+        }
+        const hr = host.getBoundingClientRect();
+        const er = el.getBoundingClientRect();
+        if (er.width <= 0 || er.height <= 0 || hr.width <= 0) return null;
+        return {
+          x: er.left - hr.left - (host.clientLeft || 0) + (host.scrollLeft || 0),
+          y: er.top - hr.top - (host.clientTop || 0) + (host.scrollTop || 0),
+          width: er.width,
+          height: er.height,
+        };
+      };
+      const applyGliderBox = (glider, box, snap) => {
+        if (!box) {
+          glider.style.opacity = "0";
+          glider._t3BoxSig = "";
+          return false;
+        }
+        const xStr = box.x.toFixed(1);
+        const yStr = box.y.toFixed(1);
+        const wStr = box.width.toFixed(1);
+        const hStr = box.height.toFixed(1);
+        const sig = xStr + "|" + yStr + "|" + wStr + "|" + hStr;
+        if (glider._t3BoxSig === sig && glider.style.opacity === "1") return true;
+        glider._t3BoxSig = sig;
+        if (snap || reducedMotion()) {
+          glider.style.setProperty("transition", "none", "important");
+          glider.style.transform = "translate3d(" + xStr + "px," + yStr + "px,0)";
+          glider.style.width = wStr + "px";
+          glider.style.height = hStr + "px";
+          void glider.offsetHeight;
+          glider.style.removeProperty("transition");
+        } else {
+          glider.style.transform = "translate3d(" + xStr + "px," + yStr + "px,0)";
+          glider.style.width = wStr + "px";
+          glider.style.height = hStr + "px";
+        }
+        glider.style.opacity = "1";
+        return true;
+      };
 
       // 5. Segmented Toggle-Group Inspora Sliding Pill (Usage / Settings tabs, CNY/USD, 中/EN)
       const attachedGroups = new WeakSet();
@@ -2714,29 +2929,12 @@ ${__STARDUST_V9_CSS}
         const active = group.querySelector('[data-slot="toggle"][data-pressed], [data-slot="toggle"][aria-pressed="true"], button[data-pressed], button[aria-pressed="true"]');
         if (!active) {
           glider.style.opacity = "0";
+          glider._t3BoxSig = "";
+          glider._t3Ready = false;
           return;
         }
-        const gr = group.getBoundingClientRect();
-        const ar = active.getBoundingClientRect();
-        if (ar.width <= 0 || ar.height <= 0 || gr.width <= 0) {
-          glider.style.opacity = "0";
-          return;
-        }
-        const x = ar.left - gr.left;
-        const y = ar.top - gr.top;
-        if (snap || reducedMotion()) {
-          glider.style.transition = "none";
-          glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
-          glider.style.width = ar.width.toFixed(1) + "px";
-          glider.style.height = ar.height.toFixed(1) + "px";
-          void glider.offsetHeight;
-          glider.style.transition = "";
-        } else {
-          glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
-          glider.style.width = ar.width.toFixed(1) + "px";
-          glider.style.height = ar.height.toFixed(1) + "px";
-        }
-        glider.style.opacity = "1";
+        const ok = applyGliderBox(glider, measureLayoutBox(active, group), Boolean(snap || !glider._t3Ready));
+        if (ok) glider._t3Ready = true;
       };
       const attachGroup = (group) => {
         if (!group || attachedGroups.has(group)) return;
@@ -2749,7 +2947,7 @@ ${__STARDUST_V9_CSS}
           glider.className = "t3-seg-glider";
           glider.setAttribute("data-quota-ui-managed", "true");
           glider.setAttribute("aria-hidden", "true");
-          group.insertBefore(glider, group.firstChild);
+          group.appendChild(glider);
         }
         const mo = new MutationObserver(() => win.requestAnimationFrame(() => syncGroup(group, false)));
         mo.observe(group, { subtree: true, attributes: true, attributeFilter: ["data-pressed", "aria-pressed", "class"] });
@@ -2766,10 +2964,14 @@ ${__STARDUST_V9_CSS}
         for (let i = 0; i < groups.length; i += 1) attachGroup(groups[i]);
       };
       // 5b. Model Picker Sliding Glass Provider Tabs & Shared Row Hover Glider (zero idle)
-      const attachedMpTabHosts = new WeakSet();
+      const attachedMpTabHosts = new WeakMap();
       const attachMpTabs = (host) => {
-        if (!host || attachedMpTabHosts.has(host)) return;
-        attachedMpTabHosts.add(host);
+        if (!host) return;
+        const existingSync = attachedMpTabHosts.get(host);
+        if (existingSync) {
+          existingSync(true);
+          return;
+        }
         host.setAttribute("data-t3-mp-tabs-ready", "true");
         let glider = host.querySelector(":scope > .t3-mp-tab-glider");
         if (!glider) {
@@ -2777,31 +2979,21 @@ ${__STARDUST_V9_CSS}
           glider.className = "t3-mp-tab-glider";
           glider.setAttribute("data-quota-ui-managed", "true");
           glider.setAttribute("aria-hidden", "true");
-          host.insertBefore(glider, host.firstChild);
+          host.appendChild(glider);
         }
         const syncTabs = (snap) => {
           if (!host.isConnected) return;
           const active = host.querySelector('button[aria-pressed="true"]');
-          if (!active) { glider.style.opacity = "0"; return; }
-          const hr = host.getBoundingClientRect();
-          const ar = active.getBoundingClientRect();
-          if (ar.width <= 0 || ar.height <= 0) { glider.style.opacity = "0"; return; }
-          const x = ar.left - hr.left + host.scrollLeft;
-          const y = ar.top - hr.top + host.scrollTop;
-          if (snap || reducedMotion()) {
-            glider.style.transition = "none";
-            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
-            glider.style.width = ar.width.toFixed(1) + "px";
-            glider.style.height = ar.height.toFixed(1) + "px";
-            void glider.offsetHeight;
-            glider.style.transition = "";
-          } else {
-            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
-            glider.style.width = ar.width.toFixed(1) + "px";
-            glider.style.height = ar.height.toFixed(1) + "px";
+          if (!active) {
+            glider.style.opacity = "0";
+            glider._t3BoxSig = "";
+            glider._t3Ready = false;
+            return;
           }
-          glider.style.opacity = "1";
+          const ok = applyGliderBox(glider, measureLayoutBox(active, host), Boolean(snap || !glider._t3Ready));
+          if (ok) glider._t3Ready = true;
         };
+        attachedMpTabHosts.set(host, syncTabs);
         const mo = new MutationObserver(() => win.requestAnimationFrame(() => syncTabs(false)));
         mo.observe(host, { subtree: true, attributes: true, attributeFilter: ["aria-pressed", "class"] });
         disposers.push(() => mo.disconnect());
@@ -2823,40 +3015,28 @@ ${__STARDUST_V9_CSS}
           glider.className = "t3-mp-row-glider";
           glider.setAttribute("data-quota-ui-managed", "true");
           glider.setAttribute("aria-hidden", "true");
-          list.insertBefore(glider, list.firstChild);
+          list.appendChild(glider);
         }
         let visible = false;
-        list.addEventListener("pointerover", (ev) => {
+        const hideRowGlider = () => {
+          if (!visible && glider.style.opacity === "0") return;
+          glider.style.opacity = "0";
+          glider._t3BoxSig = "";
+          visible = false;
+        };
+        on(list, "pointerover", (ev) => {
+          if (doc.documentElement && doc.documentElement.dataset.t3Scrolling === "1") return;
           const opt = ev.target && ev.target.closest ? ev.target.closest('[role="option"]') : null;
           if (!opt || !list.contains(opt) || opt.getAttribute("aria-selected") === "true") {
-            glider.style.opacity = "0";
-            visible = false;
+            hideRowGlider();
             return;
           }
-          const lr = list.getBoundingClientRect();
-          const or = opt.getBoundingClientRect();
-          if (or.height <= 0 || lr.width <= 0) return;
-          const x = or.left - lr.left + list.scrollLeft;
-          const y = or.top - lr.top + list.scrollTop;
-          if (!visible || reducedMotion()) {
-            glider.style.transition = "none";
-            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
-            glider.style.width = or.width.toFixed(1) + "px";
-            glider.style.height = or.height.toFixed(1) + "px";
-            void glider.offsetHeight;
-            glider.style.transition = "";
-          } else {
-            glider.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
-            glider.style.width = or.width.toFixed(1) + "px";
-            glider.style.height = or.height.toFixed(1) + "px";
-          }
-          glider.style.opacity = "1";
-          visible = true;
+          const ok = applyGliderBox(glider, measureLayoutBox(opt, list), !visible);
+          visible = ok;
         }, { passive: true });
-        list.addEventListener("pointerleave", () => {
-          glider.style.opacity = "0";
-          visible = false;
-        }, { passive: true });
+        on(list, "pointerleave", hideRowGlider, { passive: true });
+        const scrollScope = (list.closest && list.closest("[data-model-picker-content]")) || list;
+        on(scrollScope, "scroll", hideRowGlider, { passive: true, capture: true });
       };
       const scanModelPickerEnhancements = () => {
         const tabHost = doc.querySelector("[data-model-picker-sidebar] > div:first-child > div");
@@ -2875,6 +3055,10 @@ ${__STARDUST_V9_CSS}
       }, { passive: true });
       on(doc, "click", (ev) => {
         if (!ev.target || !ev.target.closest) return;
+        if (ev.target.closest('[data-sidebar-row], [data-thread-item], a[href]')) {
+          win.requestAnimationFrame(checkThreadSwitchReveal);
+          win.setTimeout(checkThreadSwitchReveal, 55);
+        }
         const g = ev.target.closest('[data-slot="toggle-group"][data-variant="segmented"]');
         if (g) {
           attachGroup(g);
@@ -2884,13 +3068,17 @@ ${__STARDUST_V9_CSS}
         if (ev.target.closest('[data-composer-model-trigger], [data-chat-provider-model-picker="true"], button:has([data-chat-provider-model-picker-label="true"]), [data-model-picker-content]')) {
           win.setTimeout(scanModelPickerEnhancements, 40);
           win.setTimeout(scanModelPickerEnhancements, 160);
+          win.setTimeout(scanModelPickerEnhancements, 260);
           return;
         }
         if (ev.target.closest('a[href], [role="tab"], [data-slot="sidebar-menu-button"]')) {
           win.setTimeout(scanSegmentedGroups, 120);
         }
       }, { passive: true });
-      on(win, "popstate", () => win.setTimeout(scanSegmentedGroups, 150));
+      on(win, "popstate", () => {
+        win.requestAnimationFrame(checkThreadSwitchReveal);
+        win.setTimeout(scanSegmentedGroups, 150);
+      });
       // 6. Snappy Liquid Button Ripple on trigger click (zero idle, 320ms)
       const RIPPLE_SEL = '[data-workspace-titlebar-controls] button, [data-composer-model-trigger], [data-chat-provider-model-picker="true"], [data-slot="composer-host"] [data-chat-composer-footer="true"] button, [data-preview-panel-mode="inline"]:has([data-side-chat-pane]) > div:first-child button';
       on(doc, "click", (ev) => {
@@ -3056,7 +3244,11 @@ ${__STARDUST_V9_CSS}
     };
   }
 
-  window.addEventListener("DOMContentLoaded", () => {
+  let __t3RuntimeBooted = false;
+  function bootQuotaUiRuntime() {
+    if (__t3RuntimeBooted) return;
+    if (typeof document === "undefined" || !document.body) return;
+    __t3RuntimeBooted = true;
     initLiquidGlass();
     initInsporaSidebarGlider();
     initMicroMotionSuite();
@@ -3066,20 +3258,21 @@ ${__STARDUST_V9_CSS}
       const cur = getLang();
       return docLang === cur || (cur === "zh" && docLang.startsWith("zh")) || (cur === "en" && docLang.startsWith("en"));
     };
-    if (!nativeMatches()) applyDomI18n(document.body);
     let timer = 0;
+    let i18nObserving = false;
     const pendingRoots = new Set();
     const STREAM_SKIP = "[data-quota-ui-managed], .chat-markdown, .composer-tiptap, [data-timeline-root], [data-thread-terminal-drawer], [data-file-explorer], pre, code";
+    let syncI18nObserver = () => {};
     const flush = () => {
       timer = 0;
-      if (nativeMatches()) { pendingRoots.clear(); return; }
+      if (nativeMatches()) { pendingRoots.clear(); syncI18nObserver(); return; }
       for (const node of pendingRoots) {
         if (node && node.isConnected) applyDomI18n(node);
       }
       pendingRoots.clear();
     };
     const obs = new MutationObserver((records) => {
-      if (nativeMatches()) return;
+      if (nativeMatches()) { syncI18nObserver(); return; }
       for (let i = 0; i < records.length; i += 1) {
         const rec = records[i];
         const t = rec.target && rec.target.nodeType === 1 ? rec.target : rec.target?.parentElement;
@@ -3097,10 +3290,36 @@ ${__STARDUST_V9_CSS}
         timer = setTimeout(flush, 120);
       }
     });
-    obs.observe(document.body, { childList: true, subtree: true });
-  });
-  if (typeof document !== "undefined" && document.readyState !== "loading") {
-    initLiquidGlass();
+    syncI18nObserver = () => {
+      if (!document.body) return;
+      if (nativeMatches()) {
+        if (i18nObserving) {
+          obs.disconnect();
+          i18nObserving = false;
+        }
+        pendingRoots.clear();
+        if (timer) { clearTimeout(timer); timer = 0; }
+      } else {
+        applyDomI18n(document.body);
+        if (!i18nObserving) {
+          obs.observe(document.body, { childList: true, subtree: true });
+          i18nObserving = true;
+        }
+      }
+    };
+    syncI18nObserver();
+    window.setTimeout(syncI18nObserver, 300);
+    window.setTimeout(syncI18nObserver, 1200);
+    window.addEventListener("t3-quota-ui:change", syncI18nObserver);
+    if (document.documentElement) {
+      const langObs = new MutationObserver(syncI18nObserver);
+      langObs.observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
+    }
+  }
+  if (typeof document !== "undefined" && document.readyState !== "loading" && document.body) {
+    bootQuotaUiRuntime();
+  } else if (typeof window !== "undefined") {
+    window.addEventListener("DOMContentLoaded", bootQuotaUiRuntime, { once: true });
   }
 })();`;
 
@@ -3429,26 +3648,30 @@ function patchUsageLimitsView(src) {
       `(0,$1.jsxs)("div",{className:"flex flex-col gap-1",children:[$2,$3,$4]})`,
     );
   }
-  if (!out.includes("t3-burn-row")) {
+  {
     const reactMatch = out.match(/\(\s*0\s*,\s*([A-Za-z0-9_$]+)\.useState\s*\)/);
-    const cardMatch = out.match(
-      /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.c\)\(\d+\),\{pool:([A-Za-z0-9_$]+),color:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+),label:([A-Za-z0-9_$]+),description:([A-Za-z0-9_$]+)\}=\2([\s\S]{0,2400}?)\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']div[`"'],\{className:[`"']t3-quota-card[^`"']*[`"'],children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/,
-    );
-    if (reactMatch && cardMatch) {
+    const jsxAnyMatch = out.match(/\(0,([A-Za-z0-9_$]+)\.jsxs?\)\(/);
+    if (reactMatch && jsxAnyMatch) {
       const reactNs = reactMatch[1];
-      const jsxNs = cardMatch[11];
-      const poolV = cardMatch[5];
-      const nowV = cardMatch[7];
-      const patchedCard = cardMatch[0].replace(
-        `children:[${cardMatch[12]},${cardMatch[13]},${cardMatch[14]}]`,
-        () => `children:[${cardMatch[12]},${cardMatch[13]},${cardMatch[14]},(0,${jsxNs}.jsx)(__T3BurnBadge,{pool:${poolV},now:${nowV}})]`,
-      );
-      out = out.replace(cardMatch[0], () => patchedCard);
-      const burnComp = `function __T3BurnBadge({pool,now}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);const fc=globalThis.__t3QuotaUi?.computeBurnForecast?.(pool,now);if(!fc||!fc.text)return null;return(0,${jsxNs}.jsx)("div",{className:"t3-burn-row",children:(0,${jsxNs}.jsx)("span",{className:"t3-burn-badge t3-burn-"+fc.tone,title:fc.title||fc.text,children:fc.text})})}`;
-      if (out.includes("function __T3BurnBadge(")) {
+      const jsxNs = jsxAnyMatch[1];
+      const burnComp = `function __T3BurnBadge({pool,now}){const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{if(!globalThis.__t3QuotaUi?.subscribe)return;return globalThis.__t3QuotaUi.subscribe(()=>setTick(x=>x+1))},[]);const fc=globalThis.__t3QuotaUi?.computeBurnForecast?.(pool,now);if(!fc||!fc.text)return null;return(0,${jsxNs}.jsx)("div",{className:"t3-burn-row",children:(0,${jsxNs}.jsxs)("span",{className:"t3-burn-badge t3-burn-"+fc.tone,title:fc.title||fc.text,children:[(0,${jsxNs}.jsx)("span",{className:"t3-burn-dot","aria-hidden":!0}),(0,${jsxNs}.jsx)("span",{children:fc.text})]})})}`;
+      if (!out.includes("t3-burn-row")) {
+        const cardMatch = out.match(
+          /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\{let ([A-Za-z0-9_$]+)=\(0,([A-Za-z0-9_$]+)\.c\)\(\d+\),\{pool:([A-Za-z0-9_$]+),color:([A-Za-z0-9_$]+),now:([A-Za-z0-9_$]+),label:([A-Za-z0-9_$]+),description:([A-Za-z0-9_$]+)\}=\2([\s\S]{0,2400}?)\(0,([A-Za-z0-9_$]+)\.jsxs\)\([`"']div[`"'],\{className:[`"']t3-quota-card[^`"']*[`"'],children:\[([A-Za-z0-9_$]+),([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\]\}\)/,
+        );
+        if (cardMatch) {
+          const cardJsxNs = cardMatch[11];
+          const poolV = cardMatch[5];
+          const nowV = cardMatch[7];
+          const patchedCard = cardMatch[0].replace(
+            `children:[${cardMatch[12]},${cardMatch[13]},${cardMatch[14]}]`,
+            () => `children:[${cardMatch[12]},${cardMatch[13]},${cardMatch[14]},(0,${cardJsxNs}.jsx)(__T3BurnBadge,{pool:${poolV},now:${nowV}})]`,
+          );
+          out = out.replace(cardMatch[0], () => patchedCard);
+          out += `\n${burnComp}\n`;
+        }
+      } else if (out.includes("function __T3BurnBadge(")) {
         out = out.replace(/function __T3BurnBadge\([\s\S]*?\}\n/, () => `${burnComp}\n`);
-      } else {
-        out += `\n${burnComp}\n`;
       }
     }
   }
@@ -3574,12 +3797,20 @@ function patchUsageLimitsView(src) {
 }
 
 function patchChatUsageBundle(src) {
-  // Auto-heal v1.1-v1.3 already-patched _chat.usage bundle to add macOS Cache Cleaner button
+  const buildCacheBtnExpr = (jNs) =>
+    `(0,${jNs}.jsxs)("button",{type:"button",className:"t3-pin-bar-btn",title:isZh?"预览并清理 macOS 磁盘缓存":"Preview & clean macOS disk cache",onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),children:[(0,${jNs}.jsxs)("svg",{width:12.5,height:12.5,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.85",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,className:"shrink-0",children:[(0,${jNs}.jsx)("path",{d:"M3 6h18"}),(0,${jNs}.jsx)("path",{d:"M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"}),(0,${jNs}.jsx)("path",{d:"M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"})]}),(0,${jNs}.jsx)("span",{children:isZh?"缓存":"Cache"})]})`;
+  // Auto-heal already-patched _chat.usage bundle (add macOS Cache Cleaner button or upgrade legacy emoji to monochrome linear SVG)
   if (src.includes("__T3UsageRootWrapper")) {
     if (!src.includes("openCacheCleaner")) {
       return src.replace(
         /return \(0,([A-Za-z0-9_$]+)\.jsxs\)\(\1\.Fragment,\{children:\[([\s\S]+?),__langSeg\]\}\);/,
-        `const __cacheBtn=(0,$1.jsx)("button",{type:"button",className:"t3-pin-bar-btn",title:isZh?"预览并清理 macOS 磁盘缓存":"Preview & clean macOS disk cache",onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),children:isZh?"🧹 缓存":"🧹 Cache"});return (0,$1.jsxs)($1.Fragment,{children:[$2,__langSeg,__cacheBtn]});`,
+        (_, jNs, inner) => `const __cacheBtn=${buildCacheBtnExpr(jNs)};return (0,${jNs}.jsxs)(${jNs}.Fragment,{children:[${inner},__langSeg,__cacheBtn]});`,
+      );
+    }
+    if (src.includes("🧹")) {
+      return src.replace(
+        /const __cacheBtn=\(0,([A-Za-z0-9_$]+)\.jsx\)\("button",\{[\s\S]*?openCacheCleaner\?\.\(\),[\s\S]*?\}\);/,
+        (_, jNs) => `const __cacheBtn=${buildCacheBtnExpr(jNs)};`,
       );
     }
     return src;
@@ -4041,13 +4272,7 @@ function __t3RenderToolbarToggles(compact){
     onClick:ev=>{ev.stopPropagation();globalThis.__t3QuotaUi?.openFxRatePopover?.(ev.currentTarget)},
     children:compact?\`¥\${rate}\`:\`1$=¥\${rate}\`
   }):null;
-  const __cacheBtn=(0,${jsxNs}.jsx)("button",{
-    type:"button",
-    className:"t3-pin-bar-btn",
-    title:isZh?"预览并清理 macOS 磁盘缓存":"Preview & clean macOS disk cache",
-    onClick:()=>globalThis.__t3QuotaUi?.openCacheCleaner?.(),
-    children:isZh?"🧹 缓存":"🧹 Cache"
-  });
+  const __cacheBtn=${buildCacheBtnExpr(jsxNs)};
   return (0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[${currButtonExpr},__fxRateBtn,__langSeg,__cacheBtn]});
 }
 `;
@@ -4189,7 +4414,7 @@ export function patchChatTopbarBundle(src) {
   let out = src;
 
   const providersMatchV11 = out.match(
-    /usage:\{providerInstanceId:([A-Za-z0-9_$]+),(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:([A-Za-z0-9_$]+),sources:([^,}]+),contextWindow:([A-Za-z0-9_$]+)\}/,
+    /usage:\{(?:activeModel:[^,]+,)?providerInstanceId:([A-Za-z0-9_$]+),(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:([A-Za-z0-9_$]+),sources:([^,}]+),contextWindow:([A-Za-z0-9_$]+)\}/,
   );
   const reactMatch = out.match(
     /var [A-Za-z0-9_$]+=\(0,([A-Za-z0-9_$]+)\.memo\)\(function\([A-Za-z0-9_$]+\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{activeThreadEnvironmentId:/,
@@ -4228,8 +4453,8 @@ export function patchChatTopbarBundle(src) {
 
   // 2. Restrained Telemetry UI for v0.1.13+:
   //    - Bottom Watch-Arc Telemetry Strip (Context bar + multi-provider Watch-Arc quota gauges)
-  //    - Right Sidebar Context Breakdown & multi-provider 20-Cell LED Fuel Matrix
-  if (jsxNs && !out.includes("function __T3ComposerTelemetryStrip(")) {
+  //    - Right Sidebar Unslop Borderless Editorial Figures (Context + Speed) & 20-Cell LED Fuel Matrix
+  if (jsxNs) {
     // Reuse the native settings subscription in both injected components. Older versions only show remaining.
     const selector = out.match(/function ([\w$]+)\(([\w$]+)\)\{return \2\.usageLimitsShowUsed\}/)?.[1];
     const settingsCall = selector && Array.from(out.matchAll(/=([\w$]+\(([\w$]+)\))(?=[,;])/g))
@@ -4248,8 +4473,9 @@ function __t3QuotaHint(g,zh,showUsed){
 const __T3_LAST_QUOTA_CACHE=new Map();
 function __t3StabilizeQuotaProviders(list,nowMs){if(!Array.isArray(list))return[];const GRACE_MS=600000,tNow=Number.isFinite(nowMs)?nowMs:Date.now();return list.map((p,idx)=>{if(!p)return p;const drv=String(p.driverKind||p.driver||p.provider||"p").toLowerCase();const key=p.instanceId||p.id||(drv+":"+idx);const hasW=Boolean(Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const hasG=Boolean(p.usageLimits?.geminiQuotaWindows?.length);const isFail=Boolean(p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");if(p.enabled===!1||p.auth?.status==="unauthenticated"||isFail){__T3_LAST_QUOTA_CACHE.delete(key);return p}const prev=__T3_LAST_QUOTA_CACHE.get(key);if(hasW||hasG){let nextUl=p.usageLimits;if((drv==="codex"||drv==="openai")&&hasW&&prev&&tNow-prev.savedAt<=GRACE_MS&&Array.isArray(prev.usageLimits?.windows)){const isWk=w=>Boolean(w&&(w.kind==="weekly"||/7[- ]?day|7d|weekly|每周/i.test(String(w.label||""))));if(!nextUl.windows.some(isWk)){const cachedWk=prev.usageLimits.windows.find(isWk);const expMs=cachedWk?.resetsAt?Date.parse(cachedWk.resetsAt):NaN;if(cachedWk&&Number.isFinite(cachedWk.usedPercent)&&(!Number.isFinite(expMs)||expMs>tNow)){nextUl={...nextUl,windows:[...nextUl.windows,cachedWk]}}}}__T3_LAST_QUOTA_CACHE.set(key,{usageLimits:nextUl,savedAt:tNow});return nextUl===p.usageLimits?p:{...p,usageLimits:nextUl}}if(prev&&tNow-prev.savedAt<=GRACE_MS)return{...p,usageLimits:prev.usageLimits};return p})}
 function __T3RollNum({value,suffix=""}){if(value==null||value==="")return null;const s=typeof value==="number"&&Number.isFinite(value)?String(Math.round(value)):String(value),len=s.length;return(0,${jsxNs}.jsxs)("span",{className:"t3-roll-num","aria-label":s+suffix,children:[Array.from(s).map((ch,i)=>{const d=ch.charCodeAt(0)-48;return d>=0&&d<=9?(0,${jsxNs}.jsx)("span",{className:"t3-roll-col","aria-hidden":!0,children:(0,${jsxNs}.jsx)("span",{className:"t3-roll-strip",style:{transform:"translateY(-"+d*10+"%)"},children:__T3_DIGITS.map(n=>(0,${jsxNs}.jsx)("span",{className:"t3-roll-dig",children:n},n))})},"d"+(len-1-i)):(0,${jsxNs}.jsx)("span",{className:"t3-roll-ch","aria-hidden":!0,children:ch},"c"+i)}),suffix?(0,${jsxNs}.jsx)("span",{className:"t3-roll-sfx","aria-hidden":!0,children:suffix}):null]})}
+function __T3WarnIcon({size=13}){return(0,${jsxNs}.jsxs)("svg",{width:size,height:size,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.85",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("path",{d:"M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"}),(0,${jsxNs}.jsx)("line",{x1:"12",y1:"9",x2:"12",y2:"13"}),(0,${jsxNs}.jsx)("line",{x1:"12",y1:"17",x2:"12.01",y2:"17"})]})}
 function __T3WatchArc({remaining,tone,size=15}){const r=5.6,c=2*Math.PI*r,l=Math.max(0,Math.min(100,Number.isFinite(remaining)?remaining:0)),off=c*(1-l/100),ang=((l/100)*360-90)*(Math.PI/180),cx=8+r*Math.cos(ang),cy=8+r*Math.sin(ang);const stroke=tone==="danger"?"#ef4444":tone==="warn"?"#f59e0b":"#10b981";return(0,${jsxNs}.jsxs)("svg",{width:size,height:size,viewBox:"0 0 16 16",fill:"none","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:"currentColor",strokeWidth:"1.9",opacity:"0.16"}),l>0?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:stroke,strokeWidth:"1.9",strokeLinecap:"round",strokeDasharray:c,strokeDashoffset:off,transform:"rotate(-90 8 8)"}),(0,${jsxNs}.jsx)("circle",{cx:cx,cy:cy,r:"1.5",fill:"var(--background)",stroke:"var(--foreground)",strokeWidth:"0.95"})]}):null]})}
-function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking}){const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effProviders=__t3StabilizeQuotaProviders(live?live.providers:providers,now);const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const stableIdxMap=new Map();for(const p of allQuotaProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1;stableIdxMap.set(p,driverTotals[dk])}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const idx=stableIdxMap.get(p)||1,total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return isWorking?(0,${jsxNs}.jsx)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":"true",style:{display:"none"}}):null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":isWorking?"true":"false",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn t3-tel-working-pill",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:"TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const fill=__t3QuotaFill(g.remaining,showUsed);const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",title:displayTag+" · "+__t3QuotaHint(g,zh,showUsed),children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:fill,tone:g.tone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)("span",{children:"⚠"}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
+function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking}){const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effProviders=__t3StabilizeQuotaProviders(live?live.providers:providers,now);const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const stableIdxMap=new Map();for(const p of allQuotaProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1;stableIdxMap.set(p,driverTotals[dk])}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const idx=stableIdxMap.get(p)||1,total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return isWorking?(0,${jsxNs}.jsx)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":"true",style:{display:"none"}}):null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":isWorking?"true":"false",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn t3-tel-working-pill",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:"TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const fill=__t3QuotaFill(g.remaining,showUsed);const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",title:displayTag+" · "+__t3QuotaHint(g,zh,showUsed),children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:fill,tone:g.tone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)(__T3WarnIcon,{size:12}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
 function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeModel,model,Fallback}=props;const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u==="function")u()}},[]);const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const stabProvs=__t3StabilizeQuotaProviders(providers,now);const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=stabProvs.filter(p=>hasWins(p)||p?.usageLimits?.geminiQuotaWindows?.length);const failProvs=stabProvs.filter(p=>isProbeFail(p)&&!p.usageLimits?.geminiQuotaWindows?.length).sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));if(allQuotaProvs.length===0&&failProvs.length===0)return Fallback?(0,${jsxNs}.jsx)(Fallback,{...props}):null;const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));const cells=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"usage","data-quota-ui-managed":"true",children:[orderedProvs.map((prov,pIdx)=>{const isCur=prov.instanceId===providerInstanceId;const mdl=isCur?(activeModel||model||null):null;const split=qApi?.splitSidebarWindows?.(prov,mdl,isCur?2:1);if(!split?.inline.length)return null;const provTitle=prov?.displayName||prov?.driver||"";const mdlShort=mdl?String(mdl).split("/").pop():"";const planLabel=prov?.auth?.label||"";const headerText=mdlShort?provTitle+" · "+mdlShort:provTitle;return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:headerText,children:headerText}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:planLabel||(zh?"完整面板":"Limits")})]}),split.inline.map(group=>(0,${jsxNs}.jsx)("div",{
   className:"t3-tel-card",
   children:group.map(w=>{
@@ -4277,8 +4503,15 @@ function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeMod
         g.paceTone==="fast"?(0,${jsxNs}.jsx)("span",{className:"t3-tel-rate",children:zh?"消耗偏快":"Fast pace"}):null]})
     ]},w.id||lbl)
   })
-},group[0].id)),split.sibling.length>0?(0,${jsxNs}.jsxs)("div",{className:"mt-1 flex flex-col gap-1.5",children:[(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:/antigravity/i.test(String(prov?.driver||prov?.driverKind||""))?(zh?"其他模型配额池":"Other model pools"):(zh?"其他额度窗口":"Other quota windows")}),split.sibling.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok"};const fill=__t3QuotaFill(g.remaining,showUsed);const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-sib-row",title:__t3QuotaHint(g,zh,showUsed),children:[(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",title:lbl,children:lbl}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-sib-bar",children:(0,${jsxNs}.jsx)("span",{style:{display:"block",height:"100%",borderRadius:"999px",width:Math.max(0,Math.min(100,fill))+"%",background:g.tone==="danger"?"#ef4444":g.tone==="warn"?"#f59e0b":"color-mix(in oklab, var(--foreground) 72%, transparent)"}})}),(0,${jsxNs}.jsx)("span",{className:"text-right font-mono font-medium text-foreground",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||lbl)})]}):null]},prov.instanceId||prov.id||pIdx)}),failProvs.map((prov,pIdx)=>{const provTitle=prov?.displayName||prov?.driver||"";const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(prov.usageLimits?.unavailable,zh):{title:zh?"配额查询失败":"Quota probe failed",detail:String(prov.usageLimits?.unavailable?.message||"")};return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:provTitle,children:provTitle}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:zh?"完整面板":"Limits"})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-diag-card",children:[(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-title",children:"⚠ "+diag.title}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-detail",children:diag.detail})]})]},"fail:"+(prov.instanceId||prov.id||pIdx))})]})}
-function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setTick]=(0,${reactNs}.useState)(0);const refKey=environmentId&&threadId?environmentId+"::"+threadId:"";(0,${reactNs}.useEffect)(()=>{const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeTelemetry?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const tel=qApi?.getThreadTelemetry?.(environmentId,threadId)||null;const avgTps=tel?.sessionAvgGenerationTps??null;if(!usage&&avgTps===null)return null;const zh=qApi?qApi.isZh():!0;const cs=usage?(qApi?.computeContextSplit?qApi.computeContextSplit(usage,tel):{maxTok:usage.maxTokens>0?usage.maxTokens:null,usedTok:usage.usedTokens||0,usedPct:null,lt:null,cachedTok:0,uncachedTok:usage.usedTokens||0,bufTok:0,freeTok:null,pct:()=>0,fmtPct:()=>""}):null;const maxTok=cs?cs.maxTok:null,usedTok=cs?cs.usedTok:0,usedPct=cs?cs.usedPct:null,lt=cs?cs.lt:(tel?.latestWithCache||tel?.latest||null),cachedTok=cs?cs.cachedTok:0,uncachedTok=cs?cs.uncachedTok:0,bufTok=cs?cs.bufTok:0,freeTok=cs?cs.freeTok:null,pct=cs?cs.pct:()=>0,fmtPct=cs?cs.fmtPct:()=>"";const cachePct=tel?.sessionCacheHitPercent??lt?.cacheHitPercent??null;const latestMiss=lt&&lt.cacheHitPercent!==null?Math.max(0,Math.round(100-lt.cacheHitPercent)):null;const fmtNum=v=>qApi?.fmtTpsNum?qApi.fmtTpsNum(v):(Number.isFinite(v)&&v>0?(v>=10?String(Math.round(v)):v.toFixed(1)):"");const avgTpsNum=avgTps!==null?fmtNum(avgTps):"";const speedTurns=tel?.sessionSpeedTurnCount||0;const latestSpeedTps=tel?.latestWithSpeed?.generationTps??null;const latestTpsNum=latestSpeedTps!==null?fmtNum(latestSpeedTps):"";const minTpsNum=tel?.sessionMinGenerationTps!=null?fmtNum(tel.sessionMinGenerationTps):"";const maxTpsNum=tel?.sessionMaxGenerationTps!=null?fmtNum(tel.sessionMaxGenerationTps):"";const showRange=Boolean(speedTurns>=2&&minTpsNum&&maxTpsNum&&minTpsNum!==maxTpsNum);const avgE2eTps=tel?.sessionAvgEndToEndTps??null;const e2eTpsNum=avgE2eTps!==null?fmtNum(avgE2eTps):"";const showE2e=Boolean(e2eTpsNum&&avgTps!==null&&Math.abs(avgTps-avgE2eTps)>=1);const avgTtftStr=tel?.sessionAvgTtftMs!=null?(qApi?.fmtDurationMs?.(tel.sessionAvgTtftMs)||""):"";const outShort=qApi?.fmtCompactTok?.(tel?.sessionTotalOutputTokens||0,!0)||"0";const genDurShort=qApi?.fmtDurationMs?.(tel?.sessionTotalGenMs||0)||"0s";const turnCount=tel?.turnCount||0;const toolCallCount=tel?.toolCallCount||0;const skillCount=tel?.skillCount||0;const hasSpeedRows=Boolean((speedTurns>=2&&latestTpsNum)||showRange||showE2e||avgTtftStr);const speedSeries=Array.isArray(tel?.sessionSpeedSeries)?tel.sessionSpeedSeries:[];const sparkPeak=speedSeries.length>=2?Math.max(1,...speedSeries.map(x=>x.tps||0)):1;const footTxt=avgTpsNum?(turnCount>0||skillCount>0?(zh?[turnCount>0?turnCount+" 轮对话":null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" 次有效生成":null,skillCount>0?skillCount+" 个技能":null].filter(Boolean).join(" · "):[turnCount>0?turnCount+(turnCount===1?" turn":" turns"):null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" gens":null,skillCount>0?skillCount+(skillCount===1?" skill":" skills"):null].filter(Boolean).join(" · ")):""):(tel&&(turnCount>0||toolCallCount>0)?(zh?(turnCount+" 轮对话 · "+toolCallCount+" 次工具"+(skillCount>0?" · "+skillCount+" 个技能":"")):(turnCount+" turns · "+toolCallCount+" tools"+(skillCount>0?" · "+skillCount+" skills":""))):"");const rows=usage?[cachedTok>0?{cls:"t3-tel-ctx-seg-cached",lbl:zh?"已缓存上下文":"Cached context",val:qApi?.fmtCompactTok?.(cachedTok,!0),p:fmtPct(cachedTok)}:null,uncachedTok>0?{cls:"t3-tel-ctx-seg-uncached",lbl:zh?"未缓存上下文":"Uncached context",val:qApi?.fmtCompactTok?.(uncachedTok,!0),p:fmtPct(uncachedTok)}:null,bufTok>0?{cls:"t3-tel-ctx-seg-buf",lbl:zh?"自动压缩缓冲":"Autocompact buffer",val:qApi?.fmtCompactTok?.(bufTok,!0),p:fmtPct(bufTok)}:null,freeTok!==null?{cls:"",lbl:zh?"剩余空间":"Free space",val:qApi?.fmtCompactTok?.(freeTok,!0),p:fmtPct(freeTok)}:null].filter(Boolean):[];return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"context","data-quota-ui-managed":"true",children:[usage?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-ctx-card",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"上下文":"Context"}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-2xs text-muted-foreground",children:(qApi?.fmtCompactTok?.(usedTok,!0)||"0")+(maxTok?" / "+(qApi?.fmtCompactTok?.(maxTok,!0)||""):"")})]}),(0,${jsxNs}.jsxs)("div",{className:"flex items-baseline justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-big-pct "+(usedPct>=90?"t3-q-danger":usedPct>=80?"t3-q-warn":"text-foreground"),children:usedPct!==null?(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"}):(qApi?.fmtCompactTok?.(usedTok,!0)||"0")}),cachePct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-cache-pill",title:latestMiss!==null?(latestMiss+(zh?"% 未命中":"% miss")):void 0,children:(zh?"命中 ":"Hit ")+Math.round(cachePct)+"%"}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-bar",children:[cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:pct(cachedTok)+"%"}}):null,uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:pct(uncachedTok)+"%"}}):null,bufTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-buf",style:{width:pct(bufTok)+"%",marginLeft:"auto"}}):null]}),(0,${jsxNs}.jsx)("div",{className:"flex flex-col gap-1",children:rows.map((r,idx)=>(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-dot "+r.cls,style:r.cls?void 0:{background:"color-mix(in oklab, var(--foreground) 16%, transparent)"}}),(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",children:r.lbl}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-foreground font-medium",children:r.val}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-muted-foreground text-right",children:r.p})]},idx))})]}):null,avgTpsNum?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-speed-card",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-head","data-thread-details-metric":"avg-tps",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"平均速度":"Avg speed"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-val inline-flex items-center gap-1.5 font-mono text-2xs tabular-nums",children:[speedSeries.length>=2?(0,${jsxNs}.jsx)("span",{className:"t3-tel-spark","aria-hidden":!0,children:speedSeries.map((pt,idx)=>(0,${jsxNs}.jsx)("span",{className:"t3-tel-spark-bar"+(idx===speedSeries.length-1?" is-latest":""),style:{height:Math.max(38,Math.min(100,Math.round(((pt.tps||0)/sparkPeak)*100)))+"%"}},idx))}):null,(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-num-wrap inline-flex items-center",children:[(0,${jsxNs}.jsx)("span",{className:"text-foreground font-semibold t3-tel-speed-big",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:avgTpsNum})}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-unit",children:"tok/s"})]})]})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail","data-thread-details-metric":"avg-tps-detail",children:[hasSpeedRows?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-list",children:[speedTurns>=2&&latestTpsNum?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"最近一轮":"Latest turn"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[latestTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showRange?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"速度区间":"Range"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[minTpsNum+"–"+maxTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showE2e?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"端到端均速":"End-to-end avg"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[e2eTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,avgTtftStr?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",title:zh?"平均首字延迟 (TTFT)":"Average Time To First Token (TTFT)",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"首字延迟":"Avg TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-v",children:avgTtftStr})]}):null]}):null,(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-grid"+(hasSpeedRows?" has-top-border":""),children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"累计输出":"Output"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[outShort,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:"tok"})]})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"生成耗时":"Gen time"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-v",children:genDurShort})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:toolCallCount>0?(zh?"工具调用":"Tools"):(zh?"有效生成":"Turns")}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[toolCallCount>0?toolCallCount:speedTurns,zh?(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:toolCallCount>0?"次":"轮"}):null]})]})]})]})]}):null,footTxt?(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80 px-1",children:footTxt}):null]})}`;
+},group[0].id)),split.sibling.length>0?(0,${jsxNs}.jsxs)("div",{className:"mt-1 flex flex-col gap-1.5",children:[(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80",children:/antigravity/i.test(String(prov?.driver||prov?.driverKind||""))?(zh?"其他模型配额池":"Other model pools"):(zh?"其他额度窗口":"Other quota windows")}),split.sibling.map(w=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok"};const fill=__t3QuotaFill(g.remaining,showUsed);const lbl=qApi?.translateWindowLabel?qApi.translateWindowLabel(w.label||w.kind||w.id||""):(w.label||w.id);return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-sib-row",title:__t3QuotaHint(g,zh,showUsed),children:[(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",title:lbl,children:lbl}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-sib-bar",children:(0,${jsxNs}.jsx)("span",{style:{display:"block",height:"100%",borderRadius:"999px",width:Math.max(0,Math.min(100,fill))+"%",background:g.tone==="danger"?"#ef4444":g.tone==="warn"?"#f59e0b":"color-mix(in oklab, var(--foreground) 72%, transparent)"}})}),(0,${jsxNs}.jsx)("span",{className:"text-right font-mono font-medium text-foreground",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||lbl)})]}):null]},prov.instanceId||prov.id||pIdx)}),failProvs.map((prov,pIdx)=>{const provTitle=prov?.displayName||prov?.driver||"";const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(prov.usageLimits?.unavailable,zh):{title:zh?"配额查询失败":"Quota probe failed",detail:String(prov.usageLimits?.unavailable?.message||"")};return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:provTitle,children:provTitle}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:zh?"完整面板":"Limits"})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-card t3-tel-diag-card",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-diag-title inline-flex items-center gap-1.5",children:[(0,${jsxNs}.jsx)(__T3WarnIcon,{size:13}),(0,${jsxNs}.jsx)("span",{children:diag.title})]}),(0,${jsxNs}.jsx)("div",{className:"t3-tel-diag-detail",children:diag.detail})]})]},"fail:"+(prov.instanceId||prov.id||pIdx))})]})}
+function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setTick]=(0,${reactNs}.useState)(0);const refKey=environmentId&&threadId?environmentId+"::"+threadId:"";(0,${reactNs}.useEffect)(()=>{const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeTelemetry?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const tel=qApi?.getThreadTelemetry?.(environmentId,threadId)||null;const avgTps=tel?.sessionAvgGenerationTps??null;if(!usage&&avgTps===null)return null;const zh=qApi?qApi.isZh():!0;const cs=usage?(qApi?.computeContextSplit?qApi.computeContextSplit(usage,tel):{maxTok:usage.maxTokens>0?usage.maxTokens:null,usedTok:usage.usedTokens||0,usedPct:null,lt:null,cachedTok:0,uncachedTok:usage.usedTokens||0,bufTok:0,freeTok:null,pct:()=>0,fmtPct:()=>""}):null;const maxTok=cs?cs.maxTok:null,usedTok=cs?cs.usedTok:0,usedPct=cs?cs.usedPct:null,lt=cs?cs.lt:(tel?.latestWithCache||tel?.latest||null),cachedTok=cs?cs.cachedTok:0,uncachedTok=cs?cs.uncachedTok:0,bufTok=cs?cs.bufTok:0,freeTok=cs?cs.freeTok:null,pct=cs?cs.pct:()=>0,fmtPct=cs?cs.fmtPct:()=>"";const cachePct=tel?.sessionCacheHitPercent??lt?.cacheHitPercent??null;const latestMiss=lt&&lt.cacheHitPercent!==null?Math.max(0,Math.round(100-lt.cacheHitPercent)):null;const fmtNum=v=>qApi?.fmtTpsNum?qApi.fmtTpsNum(v):(Number.isFinite(v)&&v>0?(v>=10?String(Math.round(v)):v.toFixed(1)):"");const avgTpsNum=avgTps!==null?fmtNum(avgTps):"";const speedTurns=tel?.sessionSpeedTurnCount||0;const latestSpeedTps=tel?.latestWithSpeed?.generationTps??null;const latestTpsNum=latestSpeedTps!==null?fmtNum(latestSpeedTps):"";const minTpsNum=tel?.sessionMinGenerationTps!=null?fmtNum(tel.sessionMinGenerationTps):"";const maxTpsNum=tel?.sessionMaxGenerationTps!=null?fmtNum(tel.sessionMaxGenerationTps):"";const showRange=Boolean(speedTurns>=2&&minTpsNum&&maxTpsNum&&minTpsNum!==maxTpsNum);const avgE2eTps=tel?.sessionAvgEndToEndTps??null;const e2eTpsNum=avgE2eTps!==null?fmtNum(avgE2eTps):"";const showE2e=Boolean(e2eTpsNum&&avgTps!==null&&Math.abs(avgTps-avgE2eTps)>=1);const avgTtftStr=tel?.sessionAvgTtftMs!=null?(qApi?.fmtDurationMs?.(tel.sessionAvgTtftMs)||""):"";const outShort=qApi?.fmtCompactTok?.(tel?.sessionTotalOutputTokens||0,!0)||"0";const genDurShort=qApi?.fmtDurationMs?.(tel?.sessionTotalGenMs||0)||"0s";const turnCount=tel?.turnCount||0;const toolCallCount=tel?.toolCallCount||0;const skillCount=tel?.skillCount||0;const hasSpeedRows=Boolean((speedTurns>=2&&latestTpsNum)||showRange||showE2e||avgTtftStr);const footTxt=avgTpsNum?(turnCount>0||skillCount>0?(zh?[turnCount>0?turnCount+" 轮对话":null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" 次有效生成":null,skillCount>0?skillCount+" 个技能":null].filter(Boolean).join(" · "):[turnCount>0?turnCount+(turnCount===1?" turn":" turns"):null,speedTurns>0&&speedTurns!==turnCount?speedTurns+" gens":null,skillCount>0?skillCount+(skillCount===1?" skill":" skills"):null].filter(Boolean).join(" · ")):""):(tel&&(turnCount>0||toolCallCount>0)?(zh?(turnCount+" 轮对话 · "+toolCallCount+" 次工具"+(skillCount>0?" · "+skillCount+" 个技能":"")):(turnCount+" turns · "+toolCallCount+" tools"+(skillCount>0?" · "+skillCount+" skills":""))):"");const rows=usage?[cachedTok>0?{cls:"t3-tel-ctx-seg-cached",lbl:zh?"已缓存上下文":"Cached context",val:qApi?.fmtCompactTok?.(cachedTok,!0),p:fmtPct(cachedTok)}:null,uncachedTok>0?{cls:"t3-tel-ctx-seg-uncached",lbl:zh?"未缓存上下文":"Uncached context",val:qApi?.fmtCompactTok?.(uncachedTok,!0),p:fmtPct(uncachedTok)}:null,bufTok>0?{cls:"t3-tel-ctx-seg-buf",lbl:zh?"自动压缩缓冲":"Autocompact buffer",val:qApi?.fmtCompactTok?.(bufTok,!0),p:fmtPct(bufTok)}:null,freeTok!==null?{cls:"",lbl:zh?"剩余空间":"Free space",val:qApi?.fmtCompactTok?.(freeTok,!0),p:fmtPct(freeTok)}:null].filter(Boolean):[];return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"context","data-quota-ui-managed":"true",children:[usage?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-card",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"上下文":"Context"}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-2xs text-muted-foreground",children:(qApi?.fmtCompactTok?.(usedTok,!0)||"0")+(maxTok?" / "+(qApi?.fmtCompactTok?.(maxTok,!0)||""):"")})]}),(0,${jsxNs}.jsxs)("div",{className:"flex items-baseline justify-between gap-2",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-big-pct "+(usedPct>=90?"t3-q-danger":usedPct>=80?"t3-q-warn":"text-foreground"),children:usedPct!==null?(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"}):(qApi?.fmtCompactTok?.(usedTok,!0)||"0")}),cachePct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-cache-pill",title:latestMiss!==null?(latestMiss+(zh?"% 未命中":"% miss")):void 0,children:(zh?"命中 ":"Hit ")+Math.round(cachePct)+"%"}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-bar",children:[cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:pct(cachedTok)+"%"}}):null,uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:pct(uncachedTok)+"%"}}):null,bufTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-buf",style:{width:pct(bufTok)+"%",marginLeft:"auto"}}):null]}),(0,${jsxNs}.jsx)("div",{className:"flex flex-col gap-1",children:rows.map((r,idx)=>(0,${jsxNs}.jsxs)("div",{className:"t3-tel-ctx-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-dot "+r.cls,style:r.cls?void 0:{background:"color-mix(in oklab, var(--foreground) 16%, transparent)"}}),(0,${jsxNs}.jsx)("span",{className:"truncate text-muted-foreground",children:r.lbl}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-foreground font-medium",children:r.val}),(0,${jsxNs}.jsx)("span",{className:"font-mono text-muted-foreground text-right",children:r.p})]},idx))})]}):null,avgTpsNum?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-card",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-head","data-thread-details-metric":"avg-tps",children:[(0,${jsxNs}.jsx)("span",{className:"text-xs font-medium text-muted-foreground",children:zh?"平均速度":"Avg speed"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-val inline-flex items-baseline font-mono tabular-nums",children:(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-num-wrap inline-flex items-baseline",children:[(0,${jsxNs}.jsx)("span",{className:"text-foreground font-semibold t3-tel-speed-big",children:(0,${jsxNs}.jsx)(__T3RollNum,{value:avgTpsNum})}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-unit",children:"tok/s"})]})})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail","data-thread-details-metric":"avg-tps-detail",children:[hasSpeedRows?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-list",children:[speedTurns>=2&&latestTpsNum?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"最近一轮":"Latest turn"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[latestTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showRange?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"速度区间":"Range"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[minTpsNum+"–"+maxTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,showE2e?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"端到端均速":"End-to-end avg"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-detail-v",children:[e2eTpsNum,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-u",children:" tok/s"})]})]}):null,avgTtftStr?(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-detail-row",title:zh?"平均首字延迟 (TTFT)":"Average Time To First Token (TTFT)",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-k",children:zh?"首字延迟":"Avg TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-detail-v",children:avgTtftStr})]}):null]}):null,(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-grid"+(hasSpeedRows?" has-top-border":""),children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"累计输出":"Output"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[outShort,(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:"tok"})]})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:zh?"生成耗时":"Gen time"}),(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-v",children:genDurShort})]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-speed-kpi-cell",children:[(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-k",children:toolCallCount>0?(zh?"工具调用":"Tools"):(zh?"有效生成":"Turns")}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-speed-kpi-v",children:[toolCallCount>0?toolCallCount:speedTurns,zh?(0,${jsxNs}.jsx)("span",{className:"t3-tel-speed-kpi-u",children:toolCallCount>0?"次":"轮"}):null]})]})]})]})]}):null,footTxt?(0,${jsxNs}.jsx)("div",{className:"text-2xs text-muted-foreground/80 px-0.5",children:footTxt}):null]})}`;
+
+    if (out.includes("function __T3ComposerTelemetryStrip(")) {
+      out = out.replace(
+        /const __T3_DIGITS=\["0","1","2","3","4","5","6","7","8","9"\];[\s\S]*$/,
+        () => `${watchArcHelpers}\n`,
+      );
+    } else {
 
     const rzHeadMatch = out.match(
       /([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.memo\)\(function\(([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),[\s\S]{0,120}?\{composerDraftTarget:[A-Za-z0-9_$]+,[\s\S]{0,300}?routeThreadRef:([A-Za-z0-9_$]+),[\s\S]{0,300}?activeThread:([A-Za-z0-9_$]+),activeThreadRuns:([A-Za-z0-9_$]+),[\s\S]{0,220}?phase:([A-Za-z0-9_$]+),/,
@@ -4347,6 +4580,7 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
         );
         out += `\n${watchArcHelpers}\n`;
       }
+    }
     }
   }
 
@@ -6430,7 +6664,7 @@ async function main() {
     if (
       updated.includes("activeThreadEnvironmentId") &&
       updated.includes("workspace-topbar-height") &&
-      updated.includes("usage:{providerInstanceId:")
+      (updated.includes("usage:{providerInstanceId:") || updated.includes("usage:{activeModel:"))
     ) {
       updated = patchChatTopbarBundle(updated);
       if (updated.includes(".usageLimitsShowUsed")) {

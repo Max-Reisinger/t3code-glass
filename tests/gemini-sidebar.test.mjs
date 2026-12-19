@@ -255,7 +255,9 @@ test("patchChatTopbarBundle injects avg-tps sidebar breakdown for both v0.1.13 a
     assert.ok(patched.includes('"data-thread-details-metric":"avg-tps-detail"'), `${label}: missing always-visible avg-tps detail card`);
     assert.ok(patched.includes("t3-tel-speed-head"), `${label}: missing flush speed header`);
     assert.ok(patched.includes("t3-tel-speed-unit"), `${label}: missing separated tok/s unit span`);
-    assert.ok(patched.includes("t3-tel-spark"), `${label}: missing mini sparkbars`);
+    assert.ok(!patched.includes("t3-tel-spark"), `${label}: decorative mini sparkbars must be removed for Unslop editorial clarity`);
+    assert.ok(patched.includes("__T3WarnIcon"), `${label}: monochrome linear warning SVG must replace emoji`);
+    assert.ok(!patched.includes("⚠"), `${label}: raw warning emoji must not appear in patched telemetry JSX`);
     assert.ok(patched.includes("t3-tel-speed-kpi-grid"), `${label}: missing 3-col KPI grid`);
     assert.ok(patched.includes("首字延迟"), `${label}: missing clean TTFT label`);
     assert.ok(patched.includes("工具调用"), `${label}: missing tool count KPI cell`);
@@ -274,7 +276,8 @@ test("patchChatTopbarBundle injects avg-tps sidebar breakdown for both v0.1.13 a
   assert.ok(!assets.cssText.includes(".t3-tel-speed-trigger"), "css should not contain removed speed trigger styles");
   assert.ok(assets.cssText.includes(".t3-roll-sfx {\n  white-space: pre;\n}"), "css should preserve leading space in rolling number suffix");
   assert.ok(assets.cssText.includes(".t3-tel-speed-kpi-grid"), "css should style 3-col KPI grid");
-  assert.ok(assets.cssText.includes(".t3-tel-spark-bar.is-latest"), "css should style sparkbar latest bar");
+  assert.ok(!assets.cssText.includes(".t3-tel-spark"), "css must not contain removed decorative sparkbar rules");
+  assert.ok(assets.cssText.includes(".t3-tel-ctx-card,\n.t3-tel-speed-card"), "css should style right-sidebar context and speed as borderless editorial stat sections");
 });
 
 test("server quota patches prevent v0.1.14 refreshUsage collision, stale sig deadlock, and geminiQuotaWindows loss", () => {
@@ -1220,4 +1223,330 @@ test("Inspora sidebar glider uses sidebar-content layout offsets (immune to FLIP
   for (const o of resObservers) if (o.targets.includes(content)) o.cb();
   flushRaf();
   assert.equal(activePill.style.transform, "translate3d(24.0px,196.0px,0)");
+});
+
+test("initMicroMotionSuite fixes popover scale(0.94) glider shrink, virtual row scroll ghosting, and Enter autocomplete misfire", () => {
+  const assets = buildInjectedAssets("zh");
+  const startIdx = assets.runtimeJsText.indexOf("function initMicroMotionSuite(");
+  const endIdx = assets.runtimeJsText.indexOf("let __t3RuntimeBooted = false;", startIdx);
+  assert.ok(startIdx > 0 && endIdx > startIdx, "initMicroMotionSuite must exist in runtimeJsText");
+  const motionSrc = assets.runtimeJsText.slice(startIdx, endIdx);
+
+  // Zero UI emoji check across injected runtime
+  for (const bannedEmoji of ["🧹", "✨", "🛑", "✅", "⚡", "🔥"]) {
+    assert.ok(!assets.runtimeJsText.includes(bannedEmoji), `runtimeJsText must not contain UI emoji ${bannedEmoji}`);
+  }
+
+  const rafQueue = [];
+  const docListeners = new Map();
+  const makeStyle = () => {
+    const props = {};
+    const priorities = {};
+    return {
+      transform: "",
+      width: "",
+      height: "",
+      opacity: "",
+      position: "relative",
+      _snapImportantCount: 0,
+      setProperty(k, v, prio) {
+        props[k] = v;
+        priorities[k] = prio || "";
+        if (k === "transition" && v === "none" && prio === "important") this._snapImportantCount += 1;
+      },
+      removeProperty(k) {
+        delete props[k];
+        delete priorities[k];
+      },
+      getPropertyPriority(k) {
+        return priorities[k] || "";
+      },
+    };
+  };
+
+  class NodeEl {
+    constructor(tag, attrs = {}) {
+      this.tagName = tag.toUpperCase();
+      this.nodeType = 1;
+      this.attrs = { ...attrs };
+      this.dataset = {};
+      this.className = attrs.class || "";
+      this.style = makeStyle();
+      this.children = [];
+      this.parentNode = null;
+      this.parentElement = null;
+      this.isConnected = true;
+      this.disabled = Boolean(attrs.disabled);
+      this.offsetLeft = 0;
+      this.offsetTop = 0;
+      this.offsetWidth = 100;
+      this.offsetHeight = 28;
+      this.clientLeft = 0;
+      this.clientTop = 0;
+      this.scrollLeft = 0;
+      this.scrollTop = 0;
+      this.offsetParent = null;
+      this._rect = { left: 0, top: 0, width: 100, height: 28 };
+      this._listeners = new Map();
+    }
+    get firstChild() { return this.children[0] || null; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    appendChild(c) {
+      c.parentNode = this;
+      c.parentElement = this;
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c, ref) {
+      c.parentNode = this;
+      c.parentElement = this;
+      const i = ref ? this.children.indexOf(ref) : -1;
+      if (i >= 0) this.children.splice(i, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    contains(target) {
+      let cur = target;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+    getBoundingClientRect() { return this._rect; }
+    addEventListener(type, fn) {
+      if (!this._listeners.has(type)) this._listeners.set(type, []);
+      this._listeners.get(type).push(fn);
+    }
+    removeEventListener() {}
+    dispatch(type, ev = {}) {
+      for (const fn of this._listeners.get(type) || []) fn({ target: this, ...ev });
+    }
+    matches(sel) {
+      if (sel.includes(",")) return sel.split(",").some(s => this.matches(s.trim()));
+      if (sel === '[data-model-picker-content]') return this.attrs["data-model-picker-content"] === "true";
+      if (sel === '[data-slot="combobox-list"]') return this.attrs["data-slot"] === "combobox-list";
+      if (sel === '[role="option"]') return this.attrs.role === "option";
+      if (sel === 'button[aria-pressed="true"]') return this.tagName === "BUTTON" && this.attrs["aria-pressed"] === "true";
+      if (sel === '[data-slot="composer-host"]') return this.attrs["data-slot"] === "composer-host";
+      if (sel === '[data-chat-composer-footer="true"] button[type="submit"]') return this.attrs.type === "submit";
+      if (sel === '[role="listbox"]') return this.attrs.role === "listbox";
+      if (sel === ':scope > .t3-mp-tab-glider') return this.className === "t3-mp-tab-glider";
+      if (sel === ':scope > .t3-mp-row-glider') return this.className === "t3-mp-row-glider";
+      return false;
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches && cur.matches(sel)) return cur;
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+  }
+
+  // Build Model Picker DOM: tabHost + virtualized combobox list inside [data-model-picker-content]
+  const mpContent = new NodeEl("div", { "data-model-picker-content": "true" });
+  const mpSidebar = new NodeEl("div", { "data-model-picker-sidebar": "true" });
+  const mpWrap = new NodeEl("div");
+  const tabHost = new NodeEl("div");
+  const tab1 = new NodeEl("button", { type: "button", "aria-pressed": "false" });
+  const tab2 = new NodeEl("button", { type: "button", "aria-pressed": "true" });
+  // True 1.0x layout coordinates vs shrunken 0.94x mid-open getBoundingClientRect()
+  tab2.offsetLeft = 112;
+  tab2.offsetTop = 2;
+  tab2.offsetWidth = 54;
+  tab2.offsetHeight = 22;
+  tab2.offsetParent = tabHost;
+  tab2._rect = { left: 112 * 0.94, top: 2 * 0.94, width: 54 * 0.94, height: 22 * 0.94 };
+  tabHost.appendChild(tab1);
+  tabHost.appendChild(tab2);
+  mpWrap.appendChild(tabHost);
+  mpSidebar.appendChild(mpWrap);
+  mpContent.appendChild(mpSidebar);
+
+  const listHost = new NodeEl("div", { "data-slot": "combobox-list" });
+  const virtualRow = new NodeEl("div");
+  virtualRow.style.transform = "translateY(96px)";
+  virtualRow.offsetLeft = 0;
+  virtualRow.offsetTop = 0;
+  virtualRow.offsetParent = listHost;
+  const opt = new NodeEl("div", { role: "option", "aria-selected": "false" });
+  opt.offsetLeft = 0;
+  opt.offsetTop = 0;
+  opt.offsetWidth = 246;
+  opt.offsetHeight = 32;
+  opt.offsetParent = virtualRow;
+  virtualRow.appendChild(opt);
+  listHost.appendChild(virtualRow);
+  mpContent.appendChild(listHost);
+
+  // Build Composer Host + Slash Autocomplete Listbox
+  const composerHost = new NodeEl("div", { "data-slot": "composer-host" });
+  const editorInput = new NodeEl("div");
+  const submitBtn = new NodeEl("button", { type: "submit" });
+  composerHost.appendChild(editorInput);
+  composerHost.appendChild(submitBtn);
+  const slashListbox = new NodeEl("div", { role: "listbox" });
+  slashListbox.offsetWidth = 220;
+  slashListbox.offsetHeight = 160;
+
+  tabHost.querySelector = (sel) => {
+    if (sel === ":scope > .t3-mp-tab-glider") return tabHost.children.find(c => c.className === "t3-mp-tab-glider") || null;
+    if (sel === 'button[aria-pressed="true"]') return tab2;
+    return null;
+  };
+  listHost.querySelector = (sel) => {
+    if (sel === ":scope > .t3-mp-row-glider") return listHost.children.find(c => c.className === "t3-mp-row-glider") || null;
+    return null;
+  };
+  composerHost.querySelector = (sel) => {
+    if (sel.includes('button[type="submit"]')) return submitBtn;
+    return null;
+  };
+
+  const fakeDoc = {
+    hidden: false,
+    body: new NodeEl("body"),
+    documentElement: {
+      dataset: {},
+      classList: { contains: () => false },
+      getAttribute: () => null,
+    },
+    createElement: (tag) => new NodeEl(tag),
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener() {},
+    querySelector(sel) {
+      if (sel === "[data-model-picker-sidebar] > div:first-child > div") return tabHost;
+      if (sel === '[data-model-picker-content] [data-slot="combobox-list"]') return listHost;
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes('[role="listbox"]')) return slashListbox.isConnected ? [slashListbox] : [];
+      return [];
+    },
+  };
+  const fakeWin = {
+    location: { pathname: "/thread/1" },
+    matchMedia: () => ({ matches: false }),
+    getComputedStyle: () => ({ position: "relative" }),
+    requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+    cancelAnimationFrame: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+
+  vm.runInNewContext(`${motionSrc}\ninitMicroMotionSuite(fakeDoc, fakeWin);`, {
+    fakeDoc,
+    fakeWin,
+    performance: { now: () => 1000 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    ResizeObserver: class { observe() {} disconnect() {} },
+  });
+
+  // Trigger model picker scan via pointerover
+  for (const fn of docListeners.get("pointerover") || []) fn({ target: mpContent });
+  while (rafQueue.length) rafQueue.shift()();
+
+  const tabGlider = tabHost.querySelector(":scope > .t3-mp-tab-glider");
+  assert.ok(tabGlider, "tab glider must mount");
+  assert.equal(tabHost.firstChild, tab1, "tab glider must appendChild so :first-child order is preserved");
+  assert.ok(tabGlider.style._snapImportantCount >= 1, "initial snap must override CSS !important transition");
+  assert.equal(tabGlider.style.transform, "translate3d(112.0px,2.0px,0)", "must measure true 1.0x offsetLeft, ignoring 0.94x popover scale");
+  assert.equal(tabGlider.style.width, "54.0px", "must measure true 1.0x offsetWidth");
+
+  // Hover virtualized row (translateY(96px)) -> row glider lands at y=96.0px, then hides immediately on scroll
+  const rowGlider = listHost.querySelector(":scope > .t3-mp-row-glider");
+  assert.ok(rowGlider, "row glider must mount");
+  listHost.dispatch("pointerover", { target: opt });
+  assert.equal(rowGlider.style.transform, "translate3d(0.0px,96.0px,0)");
+  assert.equal(rowGlider.style.opacity, "1");
+  mpContent.dispatch("scroll");
+  assert.equal(rowGlider.style.opacity, "0", "row hover glider must hide immediately when model list scrolls");
+
+  // Enter key while slash autocomplete listbox is open MUST NOT trigger submit lift
+  for (const fn of docListeners.get("keydown") || []) {
+    fn({ key: "Enter", shiftKey: false, isComposing: false, target: editorInput });
+  }
+  assert.equal(submitBtn.getAttribute("data-t3-submit-lift"), null, "must not pulse send button when autocomplete popup is open");
+
+  // Close slash listbox -> Enter key on enabled submit button DOES trigger submit lift
+  slashListbox.isConnected = false;
+  for (const fn of docListeners.get("keydown") || []) {
+    fn({ key: "Enter", shiftKey: false, isComposing: false, target: editorInput });
+  }
+  assert.equal(submitBtn.getAttribute("data-t3-submit-lift"), "true", "must pulse send button on real Enter submit");
+});
+
+test("bootQuotaUiRuntime physically disconnects body i18n MutationObserver when native locale matches", () => {
+  const assets = buildInjectedAssets("zh");
+  const bootStart = assets.runtimeJsText.indexOf("let __t3RuntimeBooted = false;");
+  const bootEnd = assets.runtimeJsText.lastIndexOf("})();");
+  assert.ok(bootStart > 0 && bootEnd > bootStart, "bootQuotaUiRuntime block must exist");
+  const bootSrc = assets.runtimeJsText.slice(bootStart, bootEnd);
+
+  const bodyObservers = [];
+  const docEl = { lang: "en", addEventListener() {} };
+  const bodyEl = { nodeType: 1 };
+  let currentLang = "zh";
+  const listeners = new Map();
+
+  class FakeMO {
+    constructor(cb) {
+      this.cb = cb;
+      this.active = false;
+      this.target = null;
+      bodyObservers.push(this);
+    }
+    observe(target) {
+      this.active = true;
+      this.target = target;
+    }
+    disconnect() {
+      this.active = false;
+    }
+  }
+
+  const win = {
+    __t3NativeSetLocale: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    addEventListener(type, fn) { listeners.set(type, fn); },
+  };
+  const doc = {
+    readyState: "complete",
+    documentElement: docEl,
+    body: bodyEl,
+  };
+
+  vm.runInNewContext(bootSrc, {
+    window: win,
+    document: doc,
+    MutationObserver: FakeMO,
+    initLiquidGlass: () => {},
+    initInsporaSidebarGlider: () => {},
+    initMicroMotionSuite: () => {},
+    getLang: () => currentLang,
+    applyDomI18n: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+  });
+
+  const bodyObs = bodyObservers.find(o => o.target === bodyEl);
+  assert.ok(bodyObs && bodyObs.active, "body observer attaches initially while doc.lang (en) !== getLang() (zh)");
+
+  // Once native locale catches up (html lang="zh-CN"), syncI18nObserver physically disconnects body MutationObserver
+  docEl.lang = "zh-CN";
+  const langObs = bodyObservers.find(o => o.target === docEl);
+  assert.ok(langObs, "html[lang] attribute observer must be active");
+  langObs.cb();
+  assert.equal(bodyObs.active, false, "body subtree MutationObserver must physically disconnect when nativeMatches() is true");
 });
