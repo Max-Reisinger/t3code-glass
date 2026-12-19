@@ -1878,12 +1878,12 @@ const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(func
   assert.equal(hud.visible, true);
   assert.equal(hud.opts.transparent, true);
   assert.equal(hud.opts.backgroundColor, "#00000000");
-  assert.equal(hud.opts.vibrancy, "popover", "macOS HUD must enable native popover vibrancy for real-time Liquid Glass blur");
+  assert.equal(hud.opts.vibrancy, "under-window", "macOS HUD must enable crystal-clear under-window vibrancy for real-time Liquid Glass refraction");
   assert.equal(hud.opts.visualEffectState, "active", "non-focusable HUD must force active visualEffectState");
   assert.equal(hud.opts.roundedCorners, true, "macOS HUD must enable native roundedCorners");
   assert.equal(hud.opts.hasShadow, true, "macOS HUD must use native window shadow");
-  assert.equal(hud.bounds.width, 344);
-  assert.equal(hud.bounds.height, 68, "single notification with body must size tightly to 68px");
+  assert.equal(hud.bounds.width, 356);
+  assert.equal(hud.bounds.height, 74, "single notification with body must size tightly to 74px");
   assert.equal(hud.workspacesArgs[0], true);
   assert.equal(hud.workspacesArgs[1].visibleOnFullScreen, true);
   assert.equal(hud.workspacesArgs[1].skipTransformProcessType, true);
@@ -1968,7 +1968,7 @@ const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(func
   const lastSyncCall = activeHud.execScripts.at(-1);
   const syncedPayload = JSON.parse(lastSyncCall.slice("window.__t3HudSync(".length, -1));
   assert.deepEqual(syncedPayload.items.map(i => i.id), ["s4:1", "s3:1", "s2:1"], "stack must keep newest 3 cards and evict oldest");
-  assert.equal(activeHud.bounds.height, 46 * 3, "three compact title-only stacked cards must size tightly to 138px");
+  assert.equal(activeHud.bounds.height, 52 * 3, "three compact title-only stacked cards must size tightly to 156px");
 
   // 10. Clicking HUD card reveals ONLY trusted sender mainWin (never otherWin) & emits CLICK_CH
   activeHud.openHandler({ url: "t3hud://click/s4%3A1" });
@@ -1978,13 +1978,15 @@ const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(func
   assert.equal(sentMessages.at(-1).ch, "desktop:glass-notification-click");
   assert.equal(sentMessages.at(-1).p.threadId, "th4");
 
-  // 11. Verify HUD HTML Liquid Glass styling, pointer specular rim, and incremental DOM patching
+  // 11. Verify HUD HTML Liquid Glass styling, meniscus dome, concentric radius, pointer specular rim, and incremental DOM patching
   const htmlStr = decodeURIComponent(hud.loadedUrl.slice("data:text/html;charset=utf-8,".length));
   assert.ok(!htmlStr.includes("rgba(255,255,255,.94)"), "HUD must not use opaque pure-white card background");
   assert.ok(htmlStr.includes('class="native-glass"'), "macOS HUD must mark body with native-glass class");
+  assert.ok(htmlStr.includes("--t3-hud-radius:22px"), "macOS 26+ HUD must align concentric specular rim to 22px native corner radius");
+  assert.ok(htmlStr.includes("#shell::before{") && htmlStr.includes("border-radius:18px 18px 50% 50%"), "HUD must include curved liquid meniscus dome highlight");
   assert.ok(htmlStr.includes("mask-composite:exclude") && htmlStr.includes("--t3-lg-angle"), "HUD must include Liquid Glass specular rim border");
   assert.ok(htmlStr.includes("prefers-reduced-transparency:reduce"), "HUD must provide reduced-transparency fallback");
-  assert.ok(htmlStr.includes("left:14px;right:14px;bottom:4px"), "HUD progress bar must be inset to avoid corner clipping");
+  assert.ok(htmlStr.includes("left:18px;right:18px;bottom:4.5px"), "HUD progress bar track must be inset to avoid 22px corner clipping");
   const scriptSrc = htmlStr.slice(htmlStr.indexOf("<script>") + 8, htmlStr.lastIndexOf("</script>"));
   class FakeEl {
     constructor(tag) {
@@ -2043,24 +2045,28 @@ const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(func
       createElement: (t) => new FakeEl(t),
       createElementNS: (_ns, t) => new FakeEl(t),
     },
-    window: { open: () => {}, innerWidth: 344, innerHeight: 68 },
+    window: { open: () => {}, innerWidth: 356, innerHeight: 74 },
     requestAnimationFrame: (cb) => { cb(); return 1; },
   });
   vm.runInContext(scriptSrc, hudDomCtx);
   const onPointerMove = docListeners.get("pointermove");
   assert.ok(onPointerMove, "HUD must bind pointermove for specular rim angle");
-  onPointerMove({ clientX: 258, clientY: 17 });
+  onPointerMove({ clientX: 267, clientY: 37 });
   assert.ok(fakeShell.style._m["--t3-lg-angle"], "pointermove must update --t3-lg-angle on #shell");
   assert.equal(fakeShell.style._m["--t3-lg-x"], "75%");
-  assert.equal(fakeShell.style._m["--t3-lg-y"], "25%");
+  assert.equal(fakeShell.style._m["--t3-lg-y"], "50%");
   hudDomCtx.window.__t3HudSync({ dark: false, hovering: false, items: [{ id: "a", title: "A", tone: "ok", ttlMs: 7000 }] });
   const cardA = fakeStack.children[0];
   assert.equal(cardA.className, "card compact", "title-only card must use compact class");
+  assert.equal(cardA.children[0].className, "orb ok", "card A must mount 3D liquid glass status orb");
+  assert.equal(cardA.children[0].children.length, 1, "orb must render crisp SVG status icon");
   assert.equal(insertCount, 1);
-  // Adding card B above card A + toggling dark + adding body to A must NOT recreate or move card A!
-  hudDomCtx.window.__t3HudSync({ dark: true, hovering: false, items: [{ id: "b", title: "B", body: "Detail", tone: "warn", ttlMs: 7000 }, { id: "a", title: "A", body: "Now has body", tone: "ok", ttlMs: 7000 }] });
+  // Adding card B above card A + toggling dark + updating A's tone & body must NOT recreate or move card A!
+  hudDomCtx.window.__t3HudSync({ dark: true, hovering: false, items: [{ id: "b", title: "B", body: "Detail", tone: "warn", ttlMs: 7000 }, { id: "a", title: "A", body: "Now has body", tone: "danger", ttlMs: 7000 }] });
   assert.equal(fakeStack.children[1], cardA, "existing card A DOM node must be preserved across new card arrival and theme switch");
   assert.equal(cardA.className, "card", "card A must switch from compact to full height class when body is added");
+  assert.equal(cardA.children[0].className, "orb danger", "card A orb must update tone cleanly in place");
+  assert.equal(cardA.children[0].children.length, 1, "card A orb must swap SVG icon without duplicating child SVGs");
   assert.equal(insertCount, 2, "only newly added card B should trigger insertBefore");
 
   // 12. Closing main window clears queued items, destroys hudWin, and theme updates never resurrect HUD
