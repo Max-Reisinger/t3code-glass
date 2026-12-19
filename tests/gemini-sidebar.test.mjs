@@ -1878,12 +1878,11 @@ const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(func
   assert.equal(hud.visible, true);
   assert.equal(hud.opts.transparent, true);
   assert.equal(hud.opts.backgroundColor, "#00000000");
-  assert.equal(hud.opts.vibrancy, "under-window", "macOS HUD must enable crystal-clear under-window vibrancy for real-time Liquid Glass refraction");
-  assert.equal(hud.opts.visualEffectState, "active", "non-focusable HUD must force active visualEffectState");
-  assert.equal(hud.opts.roundedCorners, true, "macOS HUD must enable native roundedCorners");
-  assert.equal(hud.opts.hasShadow, true, "macOS HUD must use native window shadow");
-  assert.equal(hud.bounds.width, 356);
-  assert.equal(hud.bounds.height, 74, "single notification with body must size tightly to 74px");
+  assert.equal(hud.opts.vibrancy, undefined, "pure transparent HUD must disable macOS milky vibrancy veil");
+  assert.equal(hud.opts.roundedCorners, false, "pure transparent HUD uses CSS 22px radius without OS corner clipping");
+  assert.equal(hud.opts.hasShadow, false, "pure transparent HUD renders custom soft floating shadow inside transparent gutter");
+  assert.equal(hud.bounds.width, 380);
+  assert.equal(hud.bounds.height, 98, "single notification with body (74px) + 24px shadow gutter must size to 98px");
   assert.equal(hud.workspacesArgs[0], true);
   assert.equal(hud.workspacesArgs[1].visibleOnFullScreen, true);
   assert.equal(hud.workspacesArgs[1].skipTransformProcessType, true);
@@ -1968,7 +1967,7 @@ const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(func
   const lastSyncCall = activeHud.execScripts.at(-1);
   const syncedPayload = JSON.parse(lastSyncCall.slice("window.__t3HudSync(".length, -1));
   assert.deepEqual(syncedPayload.items.map(i => i.id), ["s4:1", "s3:1", "s2:1"], "stack must keep newest 3 cards and evict oldest");
-  assert.equal(activeHud.bounds.height, 52 * 3, "three compact title-only stacked cards must size tightly to 156px");
+  assert.equal(activeHud.bounds.height, 52 * 3 + 24, "three compact title-only stacked cards + 24px shadow gutter must size to 180px");
 
   // 10. Clicking HUD card reveals ONLY trusted sender mainWin (never otherWin) & emits CLICK_CH
   activeHud.openHandler({ url: "t3hud://click/s4%3A1" });
@@ -1978,12 +1977,12 @@ const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(func
   assert.equal(sentMessages.at(-1).ch, "desktop:glass-notification-click");
   assert.equal(sentMessages.at(-1).p.threadId, "th4");
 
-  // 11. Verify HUD HTML Liquid Glass styling, meniscus dome, concentric radius, pointer specular rim, and incremental DOM patching
+  // 11. Verify HUD HTML Pure Liquid Glass styling, razor meniscus filament, concentric 22px radius, pointer specular rim, and incremental DOM patching
   const htmlStr = decodeURIComponent(hud.loadedUrl.slice("data:text/html;charset=utf-8,".length));
   assert.ok(!htmlStr.includes("rgba(255,255,255,.94)"), "HUD must not use opaque pure-white card background");
-  assert.ok(htmlStr.includes('class="native-glass"'), "macOS HUD must mark body with native-glass class");
-  assert.ok(htmlStr.includes("--t3-hud-radius:22px"), "macOS 26+ HUD must align concentric specular rim to 22px native corner radius");
-  assert.ok(htmlStr.includes("#shell::before{") && htmlStr.includes("border-radius:18px 18px 50% 50%"), "HUD must include curved liquid meniscus dome highlight");
+  assert.ok(htmlStr.includes('class="pure-glass"'), "pure transparent HUD must mark body with pure-glass class");
+  assert.ok(htmlStr.includes("--t3-hud-radius:22px"), "HUD must use concentric 22px corner radius");
+  assert.ok(htmlStr.includes("#shell::before{") && htmlStr.includes("height:1.5px"), "HUD must use razor-thin 1.5px top liquid meniscus filament instead of opaque oval blob");
   assert.ok(htmlStr.includes("mask-composite:exclude") && htmlStr.includes("--t3-lg-angle"), "HUD must include Liquid Glass specular rim border");
   assert.ok(htmlStr.includes("prefers-reduced-transparency:reduce"), "HUD must provide reduced-transparency fallback");
   assert.ok(htmlStr.includes("left:18px;right:18px;bottom:4.5px"), "HUD progress bar track must be inset to avoid 22px corner clipping");
