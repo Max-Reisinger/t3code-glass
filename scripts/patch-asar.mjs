@@ -1974,6 +1974,27 @@ ${__STARDUST_V9_CSS}
     computeWindowGauge,
     formatProbeFailure,
     attachLiquidGlassDocument: (targetDoc) => attachLiquidGlassDocument(targetDoc),
+    testDesktopNotification: (opts) => {
+      const zh = getLang() === "zh";
+      const b = typeof window !== "undefined" ? window.desktopBridge : null;
+      if (!b || typeof b.showGlassNotification !== "function") return Promise.resolve(false);
+      const o = opts && typeof opts === "object" ? opts : {};
+      const delayMs = Number.isFinite(o.delayMs) ? Math.max(0, Number(o.delayMs)) : 0;
+      const fire = () => b.showGlassNotification({
+        id: typeof o.id === "string" && o.id ? o.id : "t3-test-" + Date.now(),
+        kind: o.kind === "input" ? "input" : "completion",
+        status: typeof o.status === "string" ? o.status : "ready",
+        title: typeof o.title === "string" && o.title ? o.title : (zh ? "对话已完成" : "Thread completed"),
+        body: typeof o.body === "string" ? o.body : (zh ? "T3 Code 后台任务已完成，点击立即返回对话" : "Background task finished. Click to open thread."),
+        environmentId: typeof o.environmentId === "string" ? o.environmentId : "",
+        threadId: typeof o.threadId === "string" ? o.threadId : "",
+        ttlMs: Number.isFinite(o.ttlMs) ? Number(o.ttlMs) : 7000,
+      });
+      if (delayMs > 0) {
+        return new Promise((resolve) => window.setTimeout(() => resolve(fire()), delayMs));
+      }
+      return fire();
+    },
     subscribe: (listener) => {
       const onUpdate = () => listener({ lang: getLang(), currency: getCurrency(), rate: getRate() });
       window.addEventListener("t3-quota-ui:change", onUpdate);
@@ -3315,6 +3336,54 @@ ${__STARDUST_V9_CSS}
       const langObs = new MutationObserver(syncI18nObserver);
       langObs.observe(document.documentElement, { attributes: true, attributeFilter: ["lang"] });
     }
+    let notifInitRunning = false;
+    let notifInitPendingPersist = false;
+    let notifInitOptimisticRef = null;
+    const tryInitDesktopNotif = async () => {
+      if (notifInitRunning) return;
+      notifInitRunning = true;
+      try {
+        if (!window.desktopBridge || typeof window.desktopBridge.showGlassNotification !== "function") return;
+        if (window.localStorage.getItem("t3-glass:notif-init:v1")) return;
+        const bridge = window.__t3NativeSettingsBridge;
+        if (!bridge || typeof bridge.awaitReady !== "function" || typeof bridge.get !== "function" || typeof bridge.update !== "function") return;
+        const ready = await bridge.awaitReady().catch(() => false);
+        if (!ready) return;
+        const cur = bridge.get();
+        if (!cur || typeof cur !== "object") return;
+        if (notifInitPendingPersist) {
+          if (cur !== notifInitOptimisticRef || cur.notificationMode !== "notifications-and-sound") {
+            notifInitPendingPersist = false;
+            notifInitOptimisticRef = null;
+            window.localStorage.setItem("t3-glass:notif-init:v1", "1");
+            return;
+          }
+          const persisted = await bridge.update({ notificationMode: "notifications-and-sound" }, { migration: true }).catch(() => false);
+          if (persisted !== true) {
+            notifInitOptimisticRef = bridge.get();
+            return;
+          }
+          notifInitPendingPersist = false;
+          notifInitOptimisticRef = null;
+        } else if (cur.notificationMode === "off") {
+          notifInitPendingPersist = true;
+          const persisted = await bridge.update({ notificationMode: "notifications-and-sound" }, { migration: true }).catch(() => false);
+          if (persisted !== true) {
+            notifInitOptimisticRef = bridge.get();
+            return;
+          }
+          notifInitPendingPersist = false;
+          notifInitOptimisticRef = null;
+        }
+        window.localStorage.setItem("t3-glass:notif-init:v1", "1");
+      } catch {
+      } finally {
+        notifInitRunning = false;
+      }
+    };
+    window.setTimeout(tryInitDesktopNotif, 900);
+    window.setTimeout(tryInitDesktopNotif, 2600);
+    window.setTimeout(tryInitDesktopNotif, 6000);
   }
   if (typeof document !== "undefined" && document.readyState !== "loading" && document.body) {
     bootQuotaUiRuntime();
@@ -4584,6 +4653,22 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
     }
   }
 
+  // 3. Keep Right Sidebar "Side chats" & "Lineage" permanently visible across all card densities:
+  //    - Glass telemetry ([data-thread-details-telemetry]) adds ~450px inside the scrollable details card;
+  //      without excluding it from PM's fixed-height budget, PM prematurely drops density from `full` -> `compact`/`essential`.
+  //    - Native `relationships: t==="full" && !e.draftId && (n.lineage||n.sideChats)` unmounted Side chats completely
+  //      whenever density dropped (e.g. when opening a Side Chat pane or when telemetry grew taller).
+  out = out.replace(
+    /(relationships:)[A-Za-z0-9_$]+===[`"']full[`"']&&(!([A-Za-z0-9_$]+)\.draftId&&\(([A-Za-z0-9_$]+)\.lineage\|\|\4\.sideChats\)\?\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{environmentId:\3\.environmentId,threadId:\3\.threadId,showLineage:\4\.lineage,showSideChats:\4\.sideChats\}\):null)/,
+    "$1$2",
+  );
+  if (!out.includes("[data-thread-details-telemetry]")) {
+    out = out.replace(
+      /(querySelectorAll\([`"']\[data-thread-relationships-panel\],\s*\[data-thread-side-chats-panel\][^`"']*?)([`"']\))/,
+      "$1, [data-thread-details-telemetry]$2",
+    );
+  }
+
   return out;
 }
 
@@ -4597,8 +4682,47 @@ export function patchChatLaneBundle(src) {
   );
 }
 
-// Project Focus Sidebar (default ON for v0.1.16+): default boringSidebarEnabled to true & expose native settings updater
-export function patchSidebarFocusSettingsBundle(src) {
+const DESKTOP_NOTIF_MAIN_VERSION = "__t3GlassNotifMainV4";
+const DESKTOP_NOTIF_RENDERER_VERSION = "__t3GlassNotifRenV3";
+const DESKTOP_NOTIF_SETTINGS_VERSION = "__t3GlassNotifCfgV3";
+
+// Desktop Notification Settings Schema & Hydration Bridge (part of atomic notification patch group)
+export function patchNotificationSettingsBundle(src) {
+  let out = src;
+  if (out.includes("notificationMode:")) {
+    out = out.replace(
+      /(notificationMode:[A-Za-z0-9_$]+\.pipe\([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\()[`"']off[`"'](\)\)\))/g,
+      '$1"notifications-and-sound"$2',
+    );
+  }
+  if (out.includes("persist failed") && !out.includes(DESKTOP_NOTIF_SETTINGS_VERSION)) {
+    if (out.includes("__t3NativeSettingsBridge")) return out;
+    const fnRe = /(function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=([A-Za-z0-9_$]+)!==[`"']ready[`"']\|\|[A-Za-z0-9_$]+>0;[\s\S]{0,420}?persist failed[\s\S]{0,80}?\}\)\}\)\})(globalThis\.__t3NativeUpdateSettings=[A-Za-z0-9_$]+;(?:globalThis\.__t3NativeGetSettings=[A-Za-z0-9_$]+;)?)?/;
+    out = out.replace(fnRe, (_, fnDef, fnName, patchArg, persistArg, persistFn, readyVar, existingHook = "") => {
+      const getFn = fnDef.match(/let [A-Za-z0-9_$]+=([A-Za-z0-9_$]+)\(\);Object\.entries/)?.[1];
+      const hydrateFn = fnDef.match(/!==[`"']ready[`"']&&await ([A-Za-z0-9_$]+)\(\)/)?.[1];
+      if (!getFn || !hydrateFn || !persistFn || !readyVar) return `${fnDef}${existingHook}`;
+      const persistCall = `await ${persistArg}(${getFn}())`;
+      if (!fnDef.includes(persistCall)) return `${fnDef}${existingHook}`;
+      const patchedFnDef = fnDef.replace(
+        persistCall,
+        () =>
+          `${persistCall},!${persistArg}?.__t3NotifMigrating&&${patchArg}&&Object.prototype.hasOwnProperty.call(${patchArg},"notificationMode")&&(()=>{try{globalThis.localStorage?.setItem("t3-glass:notif-init:v1","1")}catch{}})()`,
+      );
+      const getAssign = !existingHook.includes("__t3NativeGetSettings")
+        ? `globalThis.__t3NativeGetSettings=${getFn};`
+        : "";
+      const bridgeAssign = `/*${DESKTOP_NOTIF_SETTINGS_VERSION}*/globalThis.__t3NativeSettingsBridge={isReady:()=>${readyVar}==="ready",awaitReady:async()=>{if(${readyVar}!=="ready")await ${hydrateFn}();return ${readyVar}==="ready"},get:${getFn},update:async(__p,__o)=>{let __ok=!1;const __w=async __n=>{await ${persistFn}(__n);__ok=!0};if(__o&&__o.migration)__w.__t3NotifMigrating=!0;await ${fnName}(__p,__w);return __ok}};`;
+      return `${patchedFnDef}${existingHook}${getAssign}${bridgeAssign}`;
+    });
+  }
+  return out;
+}
+
+// Project Focus Sidebar & Desktop Notifications (default ON for v0.1.16+):
+// default boringSidebarEnabled to true, expose native updater hook, & optionally apply notification schema defaults/bridge
+export function patchSidebarFocusSettingsBundle(src, opts = {}) {
+  const includeNotifications = opts.includeNotifications !== false;
   let out = src;
   if (out.includes("boringSidebarEnabled:")) {
     out = out.replace(
@@ -4606,13 +4730,126 @@ export function patchSidebarFocusSettingsBundle(src) {
       "$1!0$2",
     );
   }
-  if (!out.includes("__t3NativeUpdateSettings") && out.includes("persist failed")) {
-    out = out.replace(
-      /(function ([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\)\{let [A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==`ready`\|\|[A-Za-z0-9_$]+>0;[\s\S]{0,420}?persist failed[\s\S]{0,80}?\}\)\}\)\})/,
-      (_, fnDef, fnName) => `${fnDef}globalThis.__t3NativeUpdateSettings=${fnName};`,
-    );
+  if (out.includes("persist failed") && !out.includes("__t3NativeUpdateSettings")) {
+    const fnRe = /(function ([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,[A-Za-z0-9_$]+=[A-Za-z0-9_$]+\)\{let [A-Za-z0-9_$]+=[A-Za-z0-9_$]+!==[`"']ready[`"']\|\|[A-Za-z0-9_$]+>0;[\s\S]{0,420}?persist failed[\s\S]{0,80}?\}\)\}\)\})/;
+    out = out.replace(fnRe, (_, fnDef, fnName) => `${fnDef}globalThis.__t3NativeUpdateSettings=${fnName};`);
+  }
+  if (includeNotifications) {
+    out = patchNotificationSettingsBundle(out);
   }
   return out;
+}
+
+// Desktop Floating Glass Notification Renderer Hook (main-*.js):
+// Route background completion/approval/input/failure events to Electron's focus-safe Glass HUD + auto-resume chime
+export function patchMainNotificationBundle(src) {
+  if (src.includes(DESKTOP_NOTIF_RENDERER_VERSION)) return src;
+  if (src.includes("__t3GlassNotifPatched")) return src;
+
+  const ttMatch = src.match(
+    /function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=new Map,[A-Za-z0-9_$]+=new Map,[A-Za-z0-9_$]+=0,[A-Za-z0-9_$]+=null,[\s\S]{0,1900}?let\{thread:([A-Za-z0-9_$]+),status:([A-Za-z0-9_$]+)\}=[A-Za-z0-9_$]+;[\s\S]{0,1800}?(if\(!([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\)\|\|document\.visibilityState===[`"']visible[`"']&&document\.hasFocus\(\)\|\|typeof Notification>[`"']u[`"']\|\|Notification\.permission!==[`"']granted[`"']\)return;(let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(navigator\.platform\),([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),\4\.id\);try\{let [A-Za-z0-9_$]+=new Notification\(([A-Za-z0-9_$]+),\{body:\4\.title,tag:\10\?`\$\{\11\}-\$\{[A-Za-z0-9_$]+\+=1\}`:\11,silent:!0,requireInteraction:([A-Za-z0-9_$]+)===[`"']completion[`"']&&\10\}\);([A-Za-z0-9_$]+)\(\13,\4,[A-Za-z0-9_$]+\),[A-Za-z0-9_$]+\.addEventListener\([`"']click[`"'],\(\)=>\{[A-Za-z0-9_$]+\.close\(\),([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+\)\|\|\(window\.focus\(\),window\.desktopBridge\?\.revealWindow\(\)\.catch\(\(\)=>void 0\),\3\.navigate\(\{to:[`"']\/\$environmentId\/\$threadId[`"'],params:\{environmentId:\13,threadId:\4\.id\}\}\)\)\}\)\}catch\{\}))/,
+  );
+  if (!ttMatch) return src;
+
+  const clickRe =
+    /(let ([A-Za-z0-9_$]+)=([A-Za-z0-9_$]+)\(\)\.notificationMode;[\s\S]{0,80}?)(if\(([A-Za-z0-9_$]+)\(\2\)\)\{let ([A-Za-z0-9_$]+)=window\.desktopBridge\?\.onNotificationBadgeClear\(([A-Za-z0-9_$]+)\);window\.addEventListener\([`"']focus[`"'],\7\),([A-Za-z0-9_$]+)\.push\(\(\)=>\{\6\?\.\(\),window\.removeEventListener\([`"']focus[`"'],\7\),\7\(\)\}\)\})/;
+  const clickMatch = src.match(clickRe);
+  if (!clickMatch) return src;
+
+  const audioRe =
+    /(function ([A-Za-z0-9_$]+)\(\)\{if\(typeof AudioContext>[`"']u[`"']\)return;let [A-Za-z0-9_$]+=([A-Za-z0-9_$]+)===void 0;[\s\S]{0,180}?\})(async function ([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{if\(!\3\|\|\3\.state!==[`"']running[`"']\)return;)/;
+  if (!audioRe.test(src)) return src;
+
+  const [
+    ,
+    ttFn,
+    storeV,
+    routerV,
+    thrV,
+    statusV,
+    oldDispatch,
+    cTFn,
+    modeV,
+    nativeBlock,
+    _platV,
+    _tagV,
+    hashFn,
+    envV,
+    titleV,
+    kindV,
+    trackFn,
+    popoutFn,
+  ] = ttMatch;
+  const [, _clickPre, _clickModeV, soFn] = clickMatch;
+
+  const fnHead = `function ${ttFn}(${storeV},${routerV}){`;
+  if (!src.includes(fnHead) || !src.includes(oldDispatch)) return src;
+
+  let next = src;
+
+  // 1. Auto-resume suspended AudioContext in chime player (required, quote-agnostic)
+  next = next.replace(
+    audioRe,
+    (_, headPart, initFn, ctxV, _oldPlayHead, playFn, kindArg, checkArg) =>
+      `${headPart}async function ${playFn}(${kindArg},${checkArg}){if(!${ctxV})${initFn}();if(!${ctxV})return;if(${ctxV}.state==="suspended"){try{await ${ctxV}.resume()}catch{}}if(${ctxV}.state!=="running")return;`,
+  );
+
+  // 2. Bind non-shadowed router ref + per-notification sequence/epoch state at top of TT
+  next = next.replace(
+    fnHead,
+    () =>
+      `function ${ttFn}(${storeV},${routerV}){/*${DESKTOP_NOTIF_RENDERER_VERSION}*/const __t3GlassNotifPatched=!0,__t3GlassRouter=${routerV},__t3LatestSeqByTag=new Map;let __t3GlassHudSeq=0,__t3NotifEpoch=0;`,
+  );
+
+  // 3. Route background notifications to Electron Floating Glass HUD with shared staleness guard
+  //    across BOTH resolve and reject paths + settled sequence map cleanup
+  const newDispatch =
+    `if(!${cTFn}(${modeV})||document.visibilityState==="visible"&&document.hasFocus())return;` +
+    `const __t3WebNotif=()=>{if(typeof Notification>"u"||Notification.permission!=="granted")return;${nativeBlock}};` +
+    `{const __gb=window.desktopBridge;if(__gb?.showGlassNotification){` +
+    `const __tag=${hashFn}(${envV},${thrV}.id),__seq=++__t3GlassHudSeq,__instId=__tag+":"+__seq,__epoch=__t3NotifEpoch;` +
+    `__t3LatestSeqByTag.set(__tag,__seq);` +
+    `const __t3IsStale=()=>__t3NotifEpoch!==__epoch||__t3LatestSeqByTag.get(__tag)!==__seq||!${cTFn}(${soFn}().notificationMode)||(document.visibilityState==="visible"&&document.hasFocus());` +
+    `const __t3ReleaseSeq=()=>{if(__t3LatestSeqByTag.get(__tag)===__seq)__t3LatestSeqByTag.delete(__tag);};` +
+    `Promise.resolve(__gb.showGlassNotification({id:__instId,groupKey:__tag,kind:${kindV},status:${statusV},title:${titleV},body:${thrV}.title||"",environmentId:${envV},threadId:${thrV}.id})).then(__ok=>{` +
+    `const __stale=__t3IsStale();__t3ReleaseSeq();` +
+    `if(__ok!==true)return;` +
+    `if(__stale){__gb.clearGlassNotifications?.(__instId)?.catch?.(()=>void 0);return;}` +
+    `${trackFn}(${envV},${thrV},{close:()=>{__gb.clearGlassNotifications?.(__instId)?.catch?.(()=>void 0)}});` +
+    `},()=>{const __stale=__t3IsStale();__t3ReleaseSeq();if(__stale)return;__t3WebNotif();});` +
+    `return;}}` +
+    `__t3WebNotif();`;
+  next = next.replace(oldDispatch, () => newDispatch);
+
+  // 4. Wire click-to-navigate listener (respecting open popout windows via native popoutFn)
+  //    and wrap focus / badge-clear / teardown handlers to invalidate any in-flight IPC promises
+  next = next.replace(
+    clickRe,
+    (_, pre, eV, _soFn, _oldIf, cFn, clrVar, clearFn, arrV) =>
+      `${pre}if(${cFn}(${eV})){const __t3Clear=()=>{__t3NotifEpoch+=1,__t3LatestSeqByTag.clear(),${clearFn}()};let ${clrVar}=window.desktopBridge?.onNotificationBadgeClear(__t3Clear),__t3ClickOff=window.desktopBridge?.onGlassNotificationClick?.(__p=>{if(!__p?.environmentId||!__p?.threadId)return;const __ref={environmentId:__p.environmentId,threadId:__p.threadId};if(${popoutFn}(__ref))return;window.focus();__t3GlassRouter.navigate({to:"/$environmentId/$threadId",params:__ref})});window.addEventListener("focus",__t3Clear),${arrV}.push(()=>{${clrVar}?.(),__t3ClickOff?.(),window.removeEventListener("focus",__t3Clear),__t3Clear()})}`,
+  );
+
+  if (
+    !next.includes(DESKTOP_NOTIF_RENDERER_VERSION) ||
+    !next.includes("__t3GlassNotifPatched") ||
+    !next.includes("showGlassNotification") ||
+    !next.includes("onGlassNotificationClick") ||
+    !next.includes('.state==="suspended"') ||
+    !next.includes(".resume()")
+  ) {
+    return src;
+  }
+  return next;
+}
+
+// Allow toggling Thread notifications in SettingsPanels without macOS Web Notification permission blocking
+export function patchSettingsNotificationBundle(src) {
+  const marker = 'showGlassNotification?Promise.resolve("granted"):Notification.requestPermission()';
+  if (src.includes(marker)) return src;
+  return src.replace(
+    /function ([A-Za-z0-9_$]+)\(\)\{return Notification\.requestPermission\(\)\}/,
+    `function $1(){return window.desktopBridge?.${marker}}`,
+  );
 }
 
 // Project Focus Sidebar UI (v0.1.16+): single-row view switcher + 4-tier monochrome Glass hierarchy
@@ -6314,6 +6551,569 @@ export function patchDesktopUpdateBundle(src, lang) {
     }`);
 }
 
+// Floating Liquid Glass Desktop Notification HUD (focus-safe, full-screen-aware, ad-hoc-codesign-proof)
+export function patchDesktopNotificationMainBundle(src) {
+  if (src.includes(DESKTOP_NOTIF_MAIN_VERSION)) return src;
+  if (src.includes("__t3CreateGlassNotificationHud") || src.includes("__t3InstallGlassNotificationHud")) return src;
+  const anchorRe =
+    /(const installNotificationBadge = fn\("desktop\.ipc\.installNotificationBadge"\)\(function\* \(\) \{\s*const ipc = yield\* DesktopIpc;\s*const app = yield\* ElectronApp;\s*const platform = yield\* Platform;\s*const clear = \(\) => \{[\s\S]{0,220}?)(for \(const window of electron\.BrowserWindow\.getAllWindows\(\)\) if \(!window\.isDestroyed\(\)\) window\.webContents\.send\(SET_NOTIFICATION_BADGE_CHANNEL\);)(\s*\};[\s\S]{0,600}?yield\* app\.on\("browser-window-focus", clear\);)\s*yield\* app\.on\("before-quit", clear\);\s*yield\* addFinalizer\(\(\) => sync\(clear\)\);/;
+  if (!anchorRe.test(src)) return src;
+
+  let next = src;
+
+  // Exclude HUD window from ElectronWindow.currentMainOrFirst (macOS Dock reopen), syncAllAppearance (transparency), and sendAll
+  if (next.includes("auxiliaryWindows.has(window)")) {
+    const firstRe = /(\(yield\* listWindows\)\.find\(\(window\) => !auxiliaryWindows\.has\(window\))(\) \?\? null\))/;
+    if (!firstRe.test(next)) return src;
+    next = next.replace(firstRe, "$1 && !window.__t3GlassHud$2");
+  }
+  if (next.includes("syncAllAppearance:")) {
+    const syncRe = /(syncAllAppearance: fn\("desktop\.electron\.window\.syncAllAppearance"\)\(function\* \(sync\) \{\s*const windows = yield\* listWindows;\s*for \(const window of windows\) \{\s*)if \(yield\* isWindowDestroyed\(window\)\) continue;/;
+    if (!syncRe.test(next)) return src;
+    next = next.replace(syncRe, "$1if ((yield* isWindowDestroyed(window)) || window.__t3GlassHud) continue;");
+  }
+  if (next.includes("sendAll:")) {
+    next = next.replace(
+      /(sendAll: fnUntraced\(function\* \(channel, \.\.\.args\) \{\s*for \(const window of yield\* listWindows\) \{\s*)if \(yield\* isWindowDestroyed\(window\)\) continue;/,
+      "$1if ((yield* isWindowDestroyed(window)) || window.__t3GlassHud) continue;",
+    );
+  }
+
+  const hudHelperCode = `
+function __t3CreateGlassNotificationHud() {
+	/*${DESKTOP_NOTIF_MAIN_VERSION}*/
+	const CLICK_CH = "desktop:glass-notification-click";
+	const MAX_ITEMS = 3;
+	const DEFAULT_TTL_MS = 7000;
+	const ID_RE = /^[A-Za-z0-9:._-]{1,128}$/;
+	const CTRL_RE = /[\\u0000-\\u001f\\u007f]/;
+	const VALID_STATUSES = new Set(["", "ready", "approval", "input", "request", "failed", "limited"]);
+	let hudWin = null;
+	let hudReady = false;
+	let hudLoading = false;
+	let hideTimer = null;
+	let hovering = false;
+	let disposed = false;
+	let lastTrustedMainWin = null;
+	const observedMainWins = new Map();
+	const items = [];
+
+	const hasLiveMainWindow = () =>
+		electron.BrowserWindow.getAllWindows().some((w) => w !== hudWin && !w.__t3GlassHud && !w.isDestroyed());
+
+	const isMainFocused = () =>
+		electron.BrowserWindow.getAllWindows().some((w) => w !== hudWin && !w.__t3GlassHud && !w.isDestroyed() && w.isFocused());
+
+	const resolveTrustedMainWindow = (senderWebContentsId) => {
+		if (senderWebContentsId) {
+			const match = electron.BrowserWindow.getAllWindows().find(
+				(w) => w !== hudWin && !w.__t3GlassHud && !w.isDestroyed() && w.webContents && w.webContents.id === senderWebContentsId,
+			);
+			if (match) return match;
+		}
+		if (lastTrustedMainWin && !lastTrustedMainWin.isDestroyed()) return lastTrustedMainWin;
+		return null;
+	};
+
+	const isMac = process.platform === "darwin";
+	const isWin = process.platform === "win32";
+	const hasNativeGlass = isMac || isWin;
+
+	const buildHudHtml = () => {
+		const bodyCls = hasNativeGlass ? "native-glass" : "fallback-glass";
+		return [
+			"<!doctype html><html><head><meta charset=\\"utf-8\\"><style>",
+			"*,*::before,*::after{box-sizing:border-box}",
+			"html,body{margin:0;padding:0;width:100%;height:100%;background:transparent;overflow:hidden;user-select:none;-webkit-user-select:none;font-family:-apple-system,BlinkMacSystemFont,\\"PingFang SC\\",\\"SF Pro Text\\",sans-serif;-webkit-font-smoothing:antialiased}",
+			"#shell{position:relative;width:100%;height:100%;overflow:hidden;border-radius:0;color:#0d1117;background:radial-gradient(125% 95% at var(--t3-lg-x,16%) var(--t3-lg-y,0%),rgba(255,255,255,.46) 0%,rgba(255,255,255,0) 58%),radial-gradient(95% 85% at 88% 100%,rgba(147,197,253,.20) 0%,rgba(196,181,253,.09) 42%,rgba(255,255,255,0) 74%),linear-gradient(160deg,rgba(248,251,255,.26) 0%,rgba(232,240,252,.15) 54%,rgba(255,255,255,.22) 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.80),inset 0 -1px 0 rgba(255,255,255,.22),inset 0 0 16px rgba(255,255,255,.12);transition:opacity 140ms ease}",
+			"body.fallback-glass #shell{border-radius:16px;background:radial-gradient(125% 95% at var(--t3-lg-x,16%) var(--t3-lg-y,0%),rgba(255,255,255,.68) 0%,rgba(255,255,255,0) 60%),linear-gradient(160deg,rgba(244,248,255,.78) 0%,rgba(232,240,252,.72) 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.92),0 12px 28px -10px rgba(15,23,42,.24)}",
+			"body.dark #shell{color:#f5f7fb;background:radial-gradient(125% 95% at var(--t3-lg-x,16%) var(--t3-lg-y,0%),rgba(255,255,255,.14) 0%,rgba(255,255,255,0) 56%),radial-gradient(95% 85% at 88% 100%,rgba(125,211,252,.15) 0%,rgba(167,139,250,.08) 44%,rgba(0,0,0,0) 74%),linear-gradient(160deg,rgba(30,34,46,.34) 0%,rgba(16,19,27,.24) 55%,rgba(24,28,38,.32) 100%);box-shadow:inset 0 1px 0 rgba(255,255,255,.24),inset 0 -1px 0 rgba(255,255,255,.07),inset 0 0 18px rgba(148,197,255,.06)}",
+			"body.dark.fallback-glass #shell{background:radial-gradient(125% 95% at var(--t3-lg-x,16%) var(--t3-lg-y,0%),rgba(255,255,255,.16) 0%,rgba(255,255,255,0) 58%),linear-gradient(160deg,rgba(28,32,44,.84) 0%,rgba(16,18,26,.82) 100%)}",
+			"body.empty #shell{opacity:0}",
+			"#shell::after{content:\\"\\";position:absolute;inset:0;border-radius:12px;pointer-events:none;z-index:5;padding:1.4px;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;background:linear-gradient(var(--t3-lg-angle,132deg),rgba(255,255,255,.92) 0%,rgba(255,255,255,.28) 36%,rgba(147,197,253,.36) 68%,rgba(255,255,255,.82) 100%)}",
+			"body.fallback-glass #shell::after{border-radius:16px}",
+			"body.dark #shell::after{padding:1.2px;background:linear-gradient(var(--t3-lg-angle,132deg),rgba(255,255,255,.36) 0%,rgba(255,255,255,.09) 38%,rgba(148,197,255,.30) 70%,rgba(255,255,255,.22) 100%)}",
+			"#stack{position:relative;z-index:1;display:flex;flex-direction:column;width:100%}",
+			".card{position:relative;display:flex;flex-direction:column;justify-content:center;gap:4px;height:68px;padding:11px 14px 13px;cursor:pointer;overflow:hidden;background:transparent;transition:background 150ms ease,transform 150ms cubic-bezier(.22,1,.36,1);animation:t3In 210ms cubic-bezier(.22,1,.36,1) both}",
+			".card.compact{height:46px}",
+			".card+.card{border-top:1px solid rgba(15,23,42,.08)}",
+			"body.dark .card+.card{border-top-color:rgba(255,255,255,.10)}",
+			".card:hover{background:rgba(255,255,255,.16)}",
+			"body.dark .card:hover{background:rgba(255,255,255,.06)}",
+			".card:active{background:rgba(15,23,42,.06);transform:scale(.992)}",
+			"body.dark .card:active{background:rgba(255,255,255,.10)}",
+			".head{display:flex;align-items:center;gap:7px;min-width:0;height:20px}",
+			".dot{width:8px;height:8px;border-radius:999px;flex:none;background:#10b981;box-shadow:0 0 0 2.5px rgba(16,185,129,.22),0 0 8px rgba(16,185,129,.45)}",
+			".dot.warn{background:#f59e0b;box-shadow:0 0 0 2.5px rgba(245,158,11,.24),0 0 8px rgba(245,158,11,.45)}",
+			".dot.danger{background:#ef4444;box-shadow:0 0 0 2.5px rgba(239,68,68,.24),0 0 8px rgba(239,68,68,.45)}",
+			".title{font-size:12.5px;font-weight:650;line-height:1.25;letter-spacing:0;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 0 rgba(255,255,255,.42)}",
+			"body.dark .title{text-shadow:0 1px 2px rgba(0,0,0,.38)}",
+			".app{font-size:10.5px;font-weight:550;opacity:.56;flex:none}",
+			".close{appearance:none;border:0;background:transparent;color:inherit;opacity:.50;width:20px;height:20px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex:none;padding:0;transition:opacity 120ms ease,background 120ms ease}",
+			".close:hover{opacity:.95;background:rgba(15,23,42,.09)}",
+			"body.dark .close:hover{background:rgba(255,255,255,.14)}",
+			".body{font-size:12px;line-height:18px;opacity:.76;padding-left:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 0 rgba(255,255,255,.32)}",
+			"body.dark .body{opacity:.74;text-shadow:0 1px 2px rgba(0,0,0,.32)}",
+			".bar{position:absolute;left:14px;right:14px;bottom:4px;height:2px;border-radius:999px;background:rgba(15,23,42,.16);transform-origin:left center;animation:t3Bar var(--ttl,7000ms) linear forwards}",
+			".bar.ok{background:linear-gradient(90deg,rgba(16,185,129,.78),rgba(52,211,153,.94));box-shadow:0 0 8px rgba(16,185,129,.42)}",
+			".bar.warn{background:linear-gradient(90deg,rgba(245,158,11,.82),rgba(251,191,36,.95));box-shadow:0 0 8px rgba(245,158,11,.42)}",
+			".bar.danger{background:linear-gradient(90deg,rgba(239,68,68,.82),rgba(248,113,113,.95));box-shadow:0 0 8px rgba(239,68,68,.42)}",
+			"body.hovering .bar{animation-play-state:paused}",
+			"@keyframes t3In{from{opacity:0;transform:translate3d(12px,0,0)}to{opacity:1;transform:none}}",
+			"@keyframes t3Bar{from{transform:scaleX(1)}to{transform:scaleX(0)}}",
+			"@media(prefers-reduced-transparency:reduce){#shell{background:rgba(244,247,252,.94)!important}body.dark #shell{background:rgba(24,27,36,.95)!important}}",
+			"@media(prefers-reduced-motion:reduce){.card,.bar,#shell{animation:none!important;transition:none!important}}",
+			"</style></head><body class=\\"" + bodyCls + "\\"><div id=\\"shell\\"><div id=\\"stack\\"></div></div><script>",
+			"const shell=document.getElementById(\\"shell\\");",
+			"const stack=document.getElementById(\\"stack\\");",
+			"const cardMap=new Map();",
+			"let isHov=false;",
+			"let raf=0,px=0,py=0;",
+			"document.addEventListener(\\"pointermove\\",(ev)=>{px=ev.clientX;py=ev.clientY;if(raf)return;raf=requestAnimationFrame(()=>{raf=0;const w=Math.max(1,window.innerWidth),h=Math.max(1,window.innerHeight);const nx=px/w,ny=py/h;const ang=Math.round((Math.atan2(ny-.5,nx-.5)*180/Math.PI)+90);shell.style.setProperty(\\"--t3-lg-angle\\",ang+\\"deg\\");shell.style.setProperty(\\"--t3-lg-x\\",Math.round(nx*100)+\\"%\\");shell.style.setProperty(\\"--t3-lg-y\\",Math.round(ny*100)+\\"%\\");});},{passive:true});",
+			"const setHov=(next)=>{if(isHov===next)return;isHov=next;document.body.classList.toggle(\\"hovering\\",next);window.open(\\"t3hud://hover/\\"+(next?\\"1\\":\\"0\\"));};",
+			"document.addEventListener(\\"mouseenter\\",()=>{if(cardMap.size>0)setHov(true);});",
+			"document.addEventListener(\\"mouseleave\\",()=>setHov(false));",
+			"const createCard=(it)=>{",
+			"  const card=document.createElement(\\"div\\");card.className=it.body?\\"card\\":\\"card compact\\";card.dataset.id=it.id;",
+			"  card.addEventListener(\\"click\\",()=>window.open(\\"t3hud://click/\\"+encodeURIComponent(it.id)));",
+			"  const head=document.createElement(\\"div\\");head.className=\\"head\\";",
+			"  const dot=document.createElement(\\"span\\");dot.className=\\"dot \\"+(it.tone||\\"ok\\");",
+			"  const title=document.createElement(\\"span\\");title.className=\\"title\\";title.textContent=it.title||\\"T3 Code\\";",
+			"  const app=document.createElement(\\"span\\");app.className=\\"app\\";app.textContent=\\"T3 Code\\";",
+			"  const btn=document.createElement(\\"button\\");btn.type=\\"button\\";btn.className=\\"close\\";btn.setAttribute(\\"aria-label\\",\\"Close\\");",
+			"  const xSvg=document.createElementNS(\\"http://www.w3.org/2000/svg\\",\\"svg\\");xSvg.setAttribute(\\"width\\",\\"11\\");xSvg.setAttribute(\\"height\\",\\"11\\");xSvg.setAttribute(\\"viewBox\\",\\"0 0 24 24\\");xSvg.setAttribute(\\"fill\\",\\"none\\");xSvg.setAttribute(\\"stroke\\",\\"currentColor\\");xSvg.setAttribute(\\"stroke-width\\",\\"2.2\\");xSvg.setAttribute(\\"stroke-linecap\\",\\"round\\");const xPath=document.createElementNS(\\"http://www.w3.org/2000/svg\\",\\"path\\");xPath.setAttribute(\\"d\\",\\"M18 6 6 18M6 6l12 12\\");xSvg.appendChild(xPath);btn.appendChild(xSvg);",
+			"  btn.addEventListener(\\"click\\",(ev)=>{ev.stopPropagation();window.open(\\"t3hud://dismiss/\\"+encodeURIComponent(it.id));});",
+			"  head.append(dot,title,app,btn);card.appendChild(head);",
+			"  const body=document.createElement(\\"div\\");body.className=\\"body\\";",
+			"  if(it.body){body.textContent=it.body;card.appendChild(body);}",
+			"  const bar=document.createElement(\\"div\\");bar.className=\\"bar \\"+(it.tone||\\"ok\\");bar.style.setProperty(\\"--ttl\\",(it.ttlMs||7000)+\\"ms\\");card.appendChild(bar);",
+			"  return {card,dot,title,body,bar};",
+			"};",
+			"window.__t3HudSync=function(state){",
+			"  document.body.classList.toggle(\\"dark\\",Boolean(state&&state.dark));",
+			"  const list=Array.isArray(state&&state.items)?state.items:[];",
+			"  document.body.classList.toggle(\\"empty\\",list.length===0);",
+			"  if(list.length===0||(state&&state.hovering===false)){isHov=false;document.body.classList.remove(\\"hovering\\");}",
+			"  const keep=new Set(list.map((it)=>it.id));",
+			"  for(const [id,entry] of cardMap){if(!keep.has(id)){entry.card.remove();cardMap.delete(id);}}",
+			"  let nextRef=null;",
+			"  for(let i=list.length-1;i>=0;i-=1){",
+			"    const it=list[i];",
+			"    let entry=cardMap.get(it.id);",
+			"    if(!entry){entry=createCard(it);cardMap.set(it.id,entry);stack.insertBefore(entry.card,nextRef);}",
+			"    else{",
+			"      entry.card.className=it.body?\\"card\\":\\"card compact\\";",
+			"      entry.dot.className=\\"dot \\"+(it.tone||\\"ok\\");",
+			"      entry.title.textContent=it.title||\\"T3 Code\\";",
+			"      if(it.body){entry.body.textContent=it.body;if(!entry.body.isConnected)entry.card.insertBefore(entry.body,entry.bar);}else if(entry.body.isConnected){entry.body.remove();}",
+			"      entry.bar.className=\\"bar \\"+(it.tone||\\"ok\\");",
+			"      if(entry.card.nextSibling!==nextRef){stack.insertBefore(entry.card,nextRef);}",
+			"    }",
+			"    nextRef=entry.card;",
+			"  }",
+			"};",
+			"</script></body></html>",
+		].join("");
+	};
+
+	const clearItemTimer = (it) => {
+		if (it && it.timer) {
+			clearTimeout(it.timer);
+			it.timer = null;
+		}
+	};
+
+	const clearItemsOnly = () => {
+		hovering = false;
+		while (items.length > 0) clearItemTimer(items.pop());
+	};
+
+	const scheduleItemTimer = (it, delayMs) => {
+		clearItemTimer(it);
+		it.remainingMs = Math.max(0, Number.isFinite(delayMs) ? delayMs : DEFAULT_TTL_MS);
+		if (hovering) {
+			it.timerStartedAt = 0;
+			return;
+		}
+		if (it.remainingMs === 0) {
+			it.timerStartedAt = 0;
+			removeItem(it.id);
+			return;
+		}
+		it.timerStartedAt = Date.now();
+		it.timer = setTimeout(() => {
+			it.timer = null;
+			it.timerStartedAt = 0;
+			removeItem(it.id);
+		}, it.remainingMs);
+	};
+
+	const destroyHudWindow = () => {
+		if (hideTimer) {
+			clearTimeout(hideTimer);
+			hideTimer = null;
+		}
+		hovering = false;
+		const win = hudWin;
+		hudWin = null;
+		hudReady = false;
+		hudLoading = false;
+		if (win && !win.isDestroyed()) {
+			try { win.destroy(); } catch {}
+		}
+	};
+
+	const syncHudWindow = () => {
+		if (hideTimer) {
+			clearTimeout(hideTimer);
+			hideTimer = null;
+		}
+		if (disposed) return;
+		if (!hasLiveMainWindow()) {
+			clearItemsOnly();
+			destroyHudWindow();
+			return;
+		}
+		if (items.length === 0) {
+			hovering = false;
+			if (hudWin && !hudWin.isDestroyed() && hudWin.isVisible()) {
+				hudWin.webContents.executeJavaScript("window.__t3HudSync({dark:" + Boolean(electron.nativeTheme.shouldUseDarkColors) + ",hovering:false,items:[]})").catch(() => {});
+				hideTimer = setTimeout(() => {
+					hideTimer = null;
+					if (items.length === 0 && hudWin && !hudWin.isDestroyed()) {
+						hovering = false;
+						hudWin.hide();
+					}
+				}, 150);
+			}
+			return;
+		}
+		ensureHudWindow();
+		if (!hudWin || hudWin.isDestroyed() || !hudReady) return;
+		const pt = electron.screen.getCursorScreenPoint();
+		const wa = electron.screen.getDisplayNearestPoint(pt).workArea;
+		const winW = 344;
+		const winH = Math.min(240, items.reduce((sum, it) => sum + (it.body ? 68 : 46), 0));
+		hudWin.setBounds({
+			x: Math.round(wa.x + wa.width - winW - 14),
+			y: Math.round(wa.y + 12),
+			width: winW,
+			height: winH,
+		}, false);
+		const payload = {
+			dark: Boolean(electron.nativeTheme.shouldUseDarkColors),
+			hovering,
+			items: items.map((it) => ({
+				id: it.id,
+				title: it.title,
+				body: it.body,
+				tone: it.tone,
+				ttlMs: it.ttlMs,
+			})),
+		};
+		hudWin.webContents.executeJavaScript("window.__t3HudSync(" + JSON.stringify(payload) + ")").catch(() => {});
+		if (!hudWin.isVisible()) hudWin.showInactive();
+	};
+
+	const removeItem = (id) => {
+		const idx = items.findIndex((x) => x.id === id);
+		if (idx < 0) return false;
+		clearItemTimer(items[idx]);
+		items.splice(idx, 1);
+		if (items.length === 0) hovering = false;
+		syncHudWindow();
+		return true;
+	};
+
+	const clearAll = () => {
+		hovering = false;
+		while (items.length > 0) clearItemTimer(items.pop());
+		syncHudWindow();
+	};
+
+	const handleClear = (onlyId) => {
+		if (onlyId === void 0 || onlyId === null) {
+			clearAll();
+			return true;
+		}
+		if (typeof onlyId === "string" && ID_RE.test(onlyId)) {
+			return removeItem(onlyId);
+		}
+		return false;
+	};
+
+	const handleClick = (id) => {
+		const idx = items.findIndex((x) => x.id === id);
+		if (idx < 0) return;
+		const it = items[idx];
+		clearItemTimer(it);
+		items.splice(idx, 1);
+		if (items.length === 0) hovering = false;
+		syncHudWindow();
+		const targetWin = resolveTrustedMainWindow(it.senderWebContentsId);
+		if (targetWin) {
+			if (targetWin.isMinimized()) targetWin.restore();
+			if (process.platform === "darwin") electron.app.focus({ steal: true });
+			targetWin.show();
+			targetWin.focus();
+			if (it.environmentId && it.threadId) {
+				targetWin.webContents.send(CLICK_CH, { environmentId: it.environmentId, threadId: it.threadId });
+			}
+		}
+	};
+
+	const observeMainWindow = (event) => {
+		let win = null;
+		try {
+			if (event?.sender && typeof electron.BrowserWindow.fromWebContents === "function") {
+				win = electron.BrowserWindow.fromWebContents(event.sender) || null;
+			}
+		} catch {}
+		if (!win && event?.sender?.id) {
+			win = electron.BrowserWindow.getAllWindows().find(
+				(w) => w !== hudWin && !w.__t3GlassHud && !w.isDestroyed() && w.webContents && w.webContents.id === event.sender.id,
+			) || null;
+		}
+		if (!win || win === hudWin || win.__t3GlassHud || win.isDestroyed()) return null;
+		lastTrustedMainWin = win;
+		if (!observedMainWins.has(win)) {
+			const onClosed = () => {
+				observedMainWins.delete(win);
+				if (lastTrustedMainWin === win) lastTrustedMainWin = null;
+				clearItemsOnly();
+				destroyHudWindow();
+			};
+			observedMainWins.set(win, onClosed);
+			if (typeof win.once === "function") win.once("closed", onClosed);
+		}
+		return win;
+	};
+
+	const ensureHudWindow = () => {
+		if (disposed || !hasLiveMainWindow()) return;
+		if (hudWin && !hudWin.isDestroyed()) return;
+		if (hudLoading) return;
+		hudLoading = true;
+		hudReady = false;
+		let win = null;
+		try {
+			win = new electron.BrowserWindow({
+				width: 344,
+				height: 68,
+				frame: false,
+				transparent: true,
+				backgroundColor: "#00000000",
+				resizable: false,
+				movable: false,
+				minimizable: false,
+				maximizable: false,
+				fullscreenable: false,
+				skipTaskbar: true,
+				hasShadow: isMac,
+				roundedCorners: isMac,
+				vibrancy: isMac ? "popover" : void 0,
+				visualEffectState: isMac ? "active" : void 0,
+				backgroundMaterial: isWin ? "acrylic" : void 0,
+				focusable: false,
+				acceptFirstMouse: true,
+				show: false,
+				type: isMac ? "panel" : void 0,
+				webPreferences: {
+					sandbox: true,
+					contextIsolation: true,
+					nodeIntegration: false,
+				},
+			});
+			win.__t3GlassHud = true;
+			hudWin = win;
+			try { win.setAlwaysOnTop(true, "floating", 1); } catch {}
+			try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true }); } catch {}
+			win.webContents.setWindowOpenHandler(({ url }) => {
+				if (typeof url === "string" && url.startsWith("t3hud://")) {
+					const rest = url.slice("t3hud://".length);
+					const slash = rest.indexOf("/");
+					if (slash > 0) {
+						const action = rest.slice(0, slash);
+						let arg = "";
+						try {
+							arg = decodeURIComponent(rest.slice(slash + 1));
+						} catch {
+							return { action: "deny" };
+						}
+						if (action === "click" && ID_RE.test(arg)) handleClick(arg);
+						else if (action === "dismiss" && ID_RE.test(arg)) removeItem(arg);
+						else if (action === "hover" && (arg === "1" || arg === "0")) {
+							const nextHover = arg === "1" && items.length > 0;
+							if (nextHover !== hovering) {
+								hovering = nextHover;
+								const now = Date.now();
+								if (hovering) {
+									for (const it of items) {
+										if (it.timerStartedAt > 0) {
+											it.remainingMs = Math.max(0, it.remainingMs - Math.max(0, now - it.timerStartedAt));
+										}
+										it.timerStartedAt = 0;
+										clearItemTimer(it);
+									}
+								} else {
+									for (const it of [...items]) scheduleItemTimer(it, it.remainingMs);
+								}
+							}
+						}
+					}
+				}
+				return { action: "deny" };
+			});
+			const onFailed = () => {
+				if (hudWin === win) {
+					clearItemsOnly();
+					destroyHudWindow();
+				}
+			};
+			win.on("closed", () => {
+				if (hudWin === win) {
+					clearItemsOnly();
+					hudWin = null;
+					hudReady = false;
+					hudLoading = false;
+					hovering = false;
+				}
+			});
+			if (typeof win.on === "function") {
+				win.on("hide", () => {
+					if (hudWin === win) {
+						hovering = false;
+						if (items.length > 0) {
+							for (const it of [...items]) scheduleItemTimer(it, it.remainingMs);
+						}
+					}
+				});
+			}
+			if (typeof win.webContents.on === "function") {
+				win.webContents.on("did-fail-load", onFailed);
+				win.webContents.on("render-process-gone", onFailed);
+			}
+			win.webContents.once("did-finish-load", () => {
+				if (hudWin !== win || disposed || !hasLiveMainWindow()) return;
+				hudReady = true;
+				hudLoading = false;
+				syncHudWindow();
+			});
+			win.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(buildHudHtml())).catch(onFailed);
+		} catch (err) {
+			if (win && !win.isDestroyed()) {
+				try { win.destroy(); } catch {}
+			}
+			destroyHudWindow();
+			throw err;
+		}
+	};
+
+	const onThemeUpdated = () => {
+		if (disposed || items.length === 0) return;
+		if (!hasLiveMainWindow()) {
+			clearItemsOnly();
+			destroyHudWindow();
+			return;
+		}
+		syncHudWindow();
+	};
+	electron.nativeTheme.on("updated", onThemeUpdated);
+
+	const handleShow = (raw, event) => {
+		if (disposed) return false;
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+		if (typeof raw.id !== "string" || !ID_RE.test(raw.id)) return false;
+		const groupKey = raw.groupKey === void 0 || raw.groupKey === "" ? raw.id : raw.groupKey;
+		if (typeof groupKey !== "string" || !ID_RE.test(groupKey)) return false;
+		const kind = raw.kind === void 0 ? "completion" : raw.kind;
+		if (kind !== "completion" && kind !== "input") return false;
+		const status = raw.status === void 0 ? "" : raw.status;
+		if (typeof status !== "string" || !VALID_STATUSES.has(status)) return false;
+		if (raw.title !== void 0 && typeof raw.title !== "string") return false;
+		if (raw.body !== void 0 && typeof raw.body !== "string") return false;
+		if (raw.environmentId !== void 0 && (typeof raw.environmentId !== "string" || raw.environmentId.length > 256 || CTRL_RE.test(raw.environmentId))) return false;
+		if (raw.threadId !== void 0 && (typeof raw.threadId !== "string" || raw.threadId.length > 256 || CTRL_RE.test(raw.threadId))) return false;
+		if (raw.ttlMs !== void 0 && !Number.isFinite(raw.ttlMs)) return false;
+		observeMainWindow(event);
+		if (!hasLiveMainWindow() || isMainFocused()) return false;
+		ensureHudWindow();
+		const tone = status === "failed" || status === "limited" ? "danger" : kind !== "completion" || status === "approval" || status === "input" || status === "request" ? "warn" : "ok";
+		const ttlMs = raw.ttlMs !== void 0 ? Math.max(2500, Math.min(20000, Number(raw.ttlMs))) : DEFAULT_TTL_MS;
+		for (let i = items.length - 1; i >= 0; i -= 1) {
+			if (items[i].id === raw.id || items[i].groupKey === groupKey) {
+				clearItemTimer(items[i]);
+				items.splice(i, 1);
+			}
+		}
+		const cleanTitle = (raw.title || "").trim().slice(0, 120) || "T3 Code";
+		const entry = {
+			id: raw.id,
+			groupKey,
+			title: cleanTitle,
+			body: (raw.body || "").slice(0, 180),
+			tone,
+			ttlMs,
+			remainingMs: ttlMs,
+			timerStartedAt: 0,
+			environmentId: raw.environmentId || "",
+			threadId: raw.threadId || "",
+			senderWebContentsId: event?.sender?.id || 0,
+			timer: null,
+		};
+		items.unshift(entry);
+		while (items.length > MAX_ITEMS) clearItemTimer(items.pop());
+		scheduleItemTimer(entry, ttlMs);
+		syncHudWindow();
+		return true;
+	};
+
+	const destroy = () => {
+		disposed = true;
+		if (typeof electron.nativeTheme?.removeListener === "function") {
+			electron.nativeTheme.removeListener("updated", onThemeUpdated);
+		}
+		for (const [win, onClosed] of observedMainWins) {
+			try {
+				if (typeof win.removeListener === "function") win.removeListener("closed", onClosed);
+			} catch {}
+		}
+		observedMainWins.clear();
+		lastTrustedMainWin = null;
+		while (items.length > 0) clearItemTimer(items.pop());
+		destroyHudWindow();
+	};
+
+	return { clearAll, handleShow, handleClear, destroy };
+}
+`;
+
+  next = next.replace(
+    anchorRe,
+    (_, head, sendLoop, middle) =>
+      `${hudHelperCode}\n${head.replace("const clear = () => {", "const __t3Hud = __t3CreateGlassNotificationHud();\n\tconst clear = () => {")}${sendLoop.replace("!window.isDestroyed()", "!window.isDestroyed() && !window.__t3GlassHud")}\n\t\t__t3Hud.clearAll();${middle}\n\tyield* ipc.handle({\n\t\tchannel: "desktop:show-glass-notification",\n\t\thandler: (raw, event) => sync(() => __t3Hud.handleShow(raw, event))\n\t});\n\tyield* ipc.handle({\n\t\tchannel: "desktop:clear-glass-notifications",\n\t\thandler: (onlyId) => sync(() => __t3Hud.handleClear(onlyId))\n\t});\n\tyield* app.on("before-quit", () => {\n\t\tclear();\n\t\t__t3Hud.destroy();\n\t});\n\tyield* addFinalizer(() => sync(() => {\n\t\tclear();\n\t\t__t3Hud.destroy();\n\t}));`,
+  );
+
+  return next.includes(DESKTOP_NOTIF_MAIN_VERSION) && next.includes("__t3CreateGlassNotificationHud") ? next : src;
+}
+
+export function patchDesktopPreloadBundle(src) {
+  if (src.includes("showGlassNotification")) return src;
+  return src.replace(
+    /(setNotificationBadge:\s*\(badge\)\s*=>\s*electron\.ipcRenderer\.invoke\(SET_NOTIFICATION_BADGE_CHANNEL,\s*badge\),)/,
+    `$1
+	showGlassNotification: (payload) => electron.ipcRenderer.invoke("desktop:show-glass-notification", payload),
+	clearGlassNotifications: (id) => electron.ipcRenderer.invoke("desktop:clear-glass-notifications", id),
+	onGlassNotificationClick: (listener) => {
+		const handler = (_event, payload) => {
+			if (typeof payload === "object" && payload !== null) listener(payload);
+		};
+		electron.ipcRenderer.on("desktop:glass-notification-click", handler);
+		return () => electron.ipcRenderer.removeListener("desktop:glass-notification-click", handler);
+	},`,
+  );
+}
+
 function patchTelemetryPrivacyBundle(src) {
   let out = src;
 
@@ -6594,6 +7394,11 @@ async function main() {
     featureHits.indexAssets = true;
   }
 
+  let desktopNotifRendererRel = null;
+  let desktopNotifSettingsRel = null;
+  const desktopNotifDefaultRels = new Set();
+  let desktopNotifBridgeRel = null;
+
   // 2. Scan client JS bundles dynamically (hash-agnostic)
   for (const rel of allFiles) {
     if (!rel.startsWith("apps/server/dist/client/assets/") || !rel.endsWith(".js")) {
@@ -6683,13 +7488,30 @@ async function main() {
       if (updated.includes("__t3NativeSetLocale")) featureHits.mainLocale = true;
     }
 
+    if (
+      updated.includes("onNotificationBadgeClear") &&
+      updated.includes("Notification.permission")
+    ) {
+      desktopNotifRendererRel = rel;
+    }
+
+    if (updated.includes("Notification.requestPermission")) {
+      desktopNotifSettingsRel = rel;
+    }
+
     if (updated.includes("--chat-lane-inset-end") && updated.includes("detailsCardPlacement")) {
       updated = patchChatLaneBundle(updated);
       featureHits.chatLane = /\.left-\([\w$]+\?32:[\w$]+\)/.test(updated);
     }
 
     if (updated.includes("boringSidebarEnabled:") || updated.includes("persist failed")) {
-      updated = patchSidebarFocusSettingsBundle(updated);
+      updated = patchSidebarFocusSettingsBundle(updated, { includeNotifications: false });
+    }
+    if (/notificationMode:[A-Za-z0-9_$]+\.pipe\([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\([`"'](?:off|notifications-and-sound)[`"']\)\)\)/.test(updated)) {
+      desktopNotifDefaultRels.add(rel);
+    }
+    if (updated.includes("persist failed")) {
+      desktopNotifBridgeRel = rel;
     }
 
     if (
@@ -6837,20 +7659,103 @@ async function main() {
     }
   }
 
-  // 3b. Desktop update handoff and relay telemetry gate.
+  // 3b. Desktop update handoff, atomic floating Glass notification HUD stack, and relay telemetry gate.
   const desktopMainRel = "apps/desktop/dist-electron/main.cjs";
-  if (getFileNode(header, desktopMainRel)) {
-    const deskText = readText(desktopMainRel);
-    if (deskText) {
-      const deskUpdated = patchDesktopUpdateBundle(patchTelemetryPrivacyBundle(deskText), opts.lang);
-      featureHits.desktopUpdate = deskUpdated.includes("T3_GLASS_EXPECTED_VERSION");
-      if (deskUpdated !== deskText) {
-        writeTextIfChanged(desktopMainRel, deskUpdated, "desktop-runtime");
-      }
-      if (deskUpdated.includes("!isCiEnvironment(") && /isRelayTracingEnabled[\s\S]{0,400}!isCiEnvironment/.test(deskUpdated)) {
-        featureHits.telemetryOptIn = false;
+  const desktopPreloadRel = "apps/desktop/dist-electron/preload.cjs";
+  const deskTextOrig = getFileNode(header, desktopMainRel) ? readText(desktopMainRel) : null;
+  const preTextOrig = getFileNode(header, desktopPreloadRel) ? readText(desktopPreloadRel) : null;
+  let deskWorking = deskTextOrig;
+  if (deskWorking) {
+    deskWorking = patchDesktopUpdateBundle(patchTelemetryPrivacyBundle(deskWorking), opts.lang);
+    featureHits.desktopUpdate = deskWorking.includes("T3_GLASS_EXPECTED_VERSION");
+    if (deskWorking.includes("!isCiEnvironment(") && /isRelayTracingEnabled[\s\S]{0,400}!isCiEnvironment/.test(deskWorking)) {
+      featureHits.telemetryOptIn = false;
+    }
+  }
+
+  // Commit the 5-part desktop notification HUD stack atomically (main + preload + renderer + settings + schema/bridge),
+  // accumulating edits per file path so merged bundles can never overwrite earlier candidate patches,
+  // and always reporting featureHits.desktopNotifications whenever the native notification subsystem exists.
+  const hasDesktopNotifSubsystem = Boolean(
+    (deskWorking && deskWorking.includes("SET_NOTIFICATION_BADGE_CHANNEL")) ||
+    (preTextOrig && preTextOrig.includes("SET_NOTIFICATION_BADGE_CHANNEL")) ||
+    desktopNotifRendererRel ||
+    desktopNotifSettingsRel,
+  );
+  if (hasDesktopNotifSubsystem) {
+    const stagedNotif = new Map();
+    const getStaged = (rel) => {
+      if (stagedNotif.has(rel)) return stagedNotif.get(rel);
+      if (replacements.has(rel)) return replacements.get(rel).toString("utf8");
+      return readText(rel);
+    };
+    const stagedTags = new Map();
+
+    const deskNotifCand = deskWorking ? patchDesktopNotificationMainBundle(deskWorking) : "";
+    let preNotifCand = "";
+    if (preTextOrig) {
+      preNotifCand = patchDesktopPreloadBundle(getStaged(desktopPreloadRel));
+      stagedNotif.set(desktopPreloadRel, preNotifCand);
+      stagedTags.set(desktopPreloadRel, "desktop-preload");
+    }
+    if (desktopNotifRendererRel) {
+      const renCand = patchMainNotificationBundle(getStaged(desktopNotifRendererRel));
+      stagedNotif.set(desktopNotifRendererRel, renCand);
+      stagedTags.set(desktopNotifRendererRel, "client-ui");
+    }
+    if (desktopNotifSettingsRel) {
+      const setCand = patchSettingsNotificationBundle(getStaged(desktopNotifSettingsRel));
+      stagedNotif.set(desktopNotifSettingsRel, setCand);
+      stagedTags.set(desktopNotifSettingsRel, "client-ui");
+    }
+    for (const defRel of desktopNotifDefaultRels) {
+      const defCand = patchNotificationSettingsBundle(getStaged(defRel));
+      stagedNotif.set(defRel, defCand);
+      stagedTags.set(defRel, "client-ui");
+    }
+    if (desktopNotifBridgeRel) {
+      const brCand = patchNotificationSettingsBundle(getStaged(desktopNotifBridgeRel));
+      stagedNotif.set(desktopNotifBridgeRel, brCand);
+      stagedTags.set(desktopNotifBridgeRel, "client-ui");
+    }
+
+    const notifDefaultPatchedRe = /notificationMode:[A-Za-z0-9_$]+\.pipe\([A-Za-z0-9_$]+\([A-Za-z0-9_$]+\("notifications-and-sound"\)\)\)/;
+    const finalRen = desktopNotifRendererRel ? stagedNotif.get(desktopNotifRendererRel) : "";
+    const finalSet = desktopNotifSettingsRel ? stagedNotif.get(desktopNotifSettingsRel) : "";
+    const finalBr = desktopNotifBridgeRel ? stagedNotif.get(desktopNotifBridgeRel) : "";
+    const allDefaultsPatched =
+      desktopNotifDefaultRels.size > 0 &&
+      [...desktopNotifDefaultRels].every((r) => notifDefaultPatchedRe.test(stagedNotif.get(r) || ""));
+    const bridgeModuleHasDefault = Boolean(
+      desktopNotifBridgeRel &&
+      (!readText(desktopNotifBridgeRel).includes("notificationMode:") || notifDefaultPatchedRe.test(finalBr)),
+    );
+    const notifStackOk = Boolean(
+      deskNotifCand.includes(DESKTOP_NOTIF_MAIN_VERSION) &&
+      deskNotifCand.includes("__t3CreateGlassNotificationHud") &&
+      preNotifCand.includes("showGlassNotification") &&
+      finalRen.includes(DESKTOP_NOTIF_RENDERER_VERSION) &&
+      finalRen.includes("__t3GlassNotifPatched") &&
+      finalSet.includes('showGlassNotification?Promise.resolve("granted"):Notification.requestPermission()') &&
+      allDefaultsPatched &&
+      bridgeModuleHasDefault &&
+      finalBr.includes(DESKTOP_NOTIF_SETTINGS_VERSION) &&
+      finalBr.includes("__t3NativeSettingsBridge"),
+    );
+    featureHits.desktopNotifications = notifStackOk;
+    if (notifStackOk) {
+      deskWorking = deskNotifCand;
+      for (const [rel, nextText] of stagedNotif) {
+        const curText = replacements.has(rel) ? replacements.get(rel).toString("utf8") : readText(rel);
+        if (nextText !== curText) {
+          writeTextIfChanged(rel, nextText, stagedTags.get(rel) || "client-ui");
+        }
       }
     }
+  }
+
+  if (deskWorking && deskWorking !== deskTextOrig) {
+    writeTextIfChanged(desktopMainRel, deskWorking, "desktop-runtime");
   }
 
   if (needsDraftQuota && quotaPublisherBundle) {

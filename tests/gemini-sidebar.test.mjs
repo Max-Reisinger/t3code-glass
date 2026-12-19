@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { fetchAntigravityQuotaWithDiagnostics, buildInjectedAssets, patchChatLaneBundle, patchChatTopbarBundle, patchServerBundle, patchQuotaPublisherBundle, patchSidebarFocusBundle, patchSidebarFocusSettingsBundle } from "../scripts/patch-asar.mjs";
+import {
+  fetchAntigravityQuotaWithDiagnostics,
+  buildInjectedAssets,
+  patchChatLaneBundle,
+  patchChatTopbarBundle,
+  patchDesktopNotificationMainBundle,
+  patchDesktopPreloadBundle,
+  patchMainNotificationBundle,
+  patchNotificationSettingsBundle,
+  patchSettingsNotificationBundle,
+  patchServerBundle,
+  patchQuotaPublisherBundle,
+  patchSidebarFocusBundle,
+  patchSidebarFocusSettingsBundle,
+} from "../scripts/patch-asar.mjs";
 import vm from "node:vm";
 
 const reset = "2026-12-08T06:51:10Z";
@@ -1549,4 +1563,836 @@ test("bootQuotaUiRuntime physically disconnects body i18n MutationObserver when 
   assert.ok(langObs, "html[lang] attribute observer must be active");
   langObs.cb();
   assert.equal(bodyObs.active, false, "body subtree MutationObserver must physically disconnect when nativeMatches() is true");
+});
+
+test("patchChatTopbarBundle keeps right-sidebar Side chats mounted across compact/essential densities and excludes Glass telemetry from collapse budget", () => {
+  const src = `
+    var X=(0,R.memo)(function(e){let t=(0,Q.c)(2),{activeThreadEnvironmentId:a}=e;return ${JSON.stringify("x".repeat(160))}});
+    var C=(0,R.memo)(function(p){let t=(0,Q.c)(4),{composerDraftTarget:d,routeThreadRef:r,activeThread:at,activeThreadRuns:rn,phase:ph,z:z1}=p;return (0,J.jsx)("div",{children:(0,J.jsxs)("form",{"data-chat-composer-form":"true",...x,children:[h,(0,J.jsx)("div",{className:"relative",children:(0,J.jsx)(M.Main,{children:(0,J.jsx)("div",{children:null})})})]})});});
+    function PM(e){let r=e.querySelectorAll(\`[data-thread-relationships-panel], [data-thread-side-chats-panel], [data-thread-details-task-list]\`);return r}
+    function View(e){let td=e.td,rn={activeThreadRuns:td?.runs??[]};const top=(0,J.jsx)(X,{activeThreadEnvironmentId:e.environmentId,activeThreadId:e.id,x:1});const comp=(0,J.jsx)(C,{canOperateThread:!0,routeThreadRef:e.ref,activeThread:e.at});const u={usage:{providerInstanceId:pid,providers:provs,sources:srcs,contextWindow:cw}};const l={relationships:t===\`full\`&&!e.draftId&&(n.lineage||n.sideChats)?(0,J.jsx)(WN,{environmentId:e.environmentId,threadId:e.threadId,showLineage:n.lineage,showSideChats:n.sideChats}):null,usage:n.usage?(0,J.jsx)(OG,{...e.usage,environmentId:e.environmentId}):null,context:n.context&&e.usage.contextWindow?(0,J.jsx)(jG,{usage:e.usage.contextWindow}):null};return [top,comp,u,l,PM]}
+  `;
+
+  const patched = patchChatTopbarBundle(src);
+  assert.ok(
+    patched.includes("relationships:!e.draftId&&(n.lineage||n.sideChats)?(0,J.jsx)(WN,{environmentId:e.environmentId,threadId:e.threadId,showLineage:n.lineage,showSideChats:n.sideChats}):null"),
+    "relationships (Lineage + Side chats) must stay mounted even when card density drops below full",
+  );
+  assert.ok(
+    !patched.includes('relationships:t===`full`&&'),
+    "density === full gate must be removed from relationships",
+  );
+  assert.ok(
+    patched.includes("[data-thread-details-task-list], [data-thread-details-telemetry]"),
+    "PM density measurement must exclude Glass telemetry panels so they do not force premature compact collapse",
+  );
+  // Idempotent on re-patch
+  const repatched = patchChatTopbarBundle(patched);
+  assert.equal(
+    repatched.match(/\[data-thread-details-telemetry\]/g)?.length,
+    1,
+    "telemetry exclusion selector must not duplicate on re-patch",
+  );
+});
+
+test("desktop floating Glass notification HUD (main.cjs + preload.cjs) enforces DesktopIpc security, lifecycle cleanup, hover TTL, crash recovery, and incremental DOM sync", async () => {
+  const mainFixture = `
+const SET_NOTIFICATION_BADGE_CHANNEL = "desktop:set-notification-badge";
+const auxiliaryWindows = new WeakSet();
+const titleBarOverlayWindows = new WeakSet();
+const currentMainOrFirst = gen(function* () {
+\tconst first = fromNullishOr((yield* listWindows).find((window) => !auxiliaryWindows.has(window)) ?? null);
+\treturn first;
+});
+const winApi = {
+\tsendAll: fnUntraced(function* (channel, ...args) {
+\t\tfor (const window of yield* listWindows) {
+\t\t\tif (yield* isWindowDestroyed(window)) continue;
+\t\t\twindow.webContents.send(channel, ...args);
+\t\t}
+\t}),
+\tsyncAllAppearance: fn("desktop.electron.window.syncAllAppearance")(function* (sync) {
+\t\tconst windows = yield* listWindows;
+\t\tfor (const window of windows) {
+\t\t\tif (yield* isWindowDestroyed(window)) continue;
+\t\t\tyield* sync(window, { titleBarOverlay: titleBarOverlayWindows.has(window) });
+\t\t}
+\t})
+};
+const installNotificationBadge = fn("desktop.ipc.installNotificationBadge")(function* () {
+\tconst ipc = yield* DesktopIpc;
+\tconst app = yield* ElectronApp;
+\tconst platform = yield* Platform;
+\tconst clear = () => {
+\t\tapplyNotificationBadge(platform, { count: 0, image: null });
+\t\tfor (const window of electron.BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(SET_NOTIFICATION_BADGE_CHANNEL);
+\t};
+\tyield* ipc.handle(makeIpcMethod({
+\t\tchannel: SET_NOTIFICATION_BADGE_CHANNEL,
+\t\tpayload: NotificationBadge,
+\t\tresult: Void,
+\t\thandler: (badge) => sync(() => {
+\t\t\tif (badge.count > 0 && electron.BrowserWindow.getFocusedWindow()) clear();
+\t\t\telse applyNotificationBadge(platform, badge);
+\t\t})
+\t}));
+\tyield* app.on("browser-window-focus", clear);
+\tyield* app.on("before-quit", clear);
+\tyield* addFinalizer(() => sync(clear));
+});
+`;
+  const patchedMain = patchDesktopNotificationMainBundle(mainFixture);
+  assert.ok(patchedMain.includes("__t3CreateGlassNotificationHud"), "must inject scoped Glass HUD factory");
+  assert.ok(patchedMain.includes("!auxiliaryWindows.has(window) && !window.__t3GlassHud"), "currentMainOrFirst must skip HUD window");
+  assert.ok(patchedMain.includes("if ((yield* isWindowDestroyed(window)) || window.__t3GlassHud) continue;"), "syncAllAppearance & sendAll must skip HUD window");
+  assert.ok(patchedMain.includes("!window.isDestroyed() && !window.__t3GlassHud"), "clear() badge broadcast must skip HUD window");
+  assert.ok(patchedMain.includes('channel: "desktop:show-glass-notification"'), "must register show channel via DesktopIpc");
+  assert.ok(patchedMain.includes('channel: "desktop:clear-glass-notifications"'), "must register clear channel via DesktopIpc");
+  assert.ok(!patchedMain.includes("ipcMain.handle"), "must never bypass DesktopIpc with raw ipcMain.handle");
+  assert.ok(patchedMain.includes("focusable: false"), "HUD BrowserWindow must be non-focusable");
+  assert.ok(patchedMain.includes("acceptFirstMouse: true"), "HUD BrowserWindow must accept first mouse click");
+  assert.ok(patchedMain.includes("skipTransformProcessType: true"), "HUD must pass skipTransformProcessType on macOS");
+  assert.ok(!patchedMain.includes("innerHTML"), "HUD must never use innerHTML");
+  assert.equal(patchDesktopNotificationMainBundle(patchedMain), patchedMain, "main notification patch must be idempotent");
+
+  // Deterministic fake clock & timer harness
+  let nowMs = 10_000;
+  let nextTimerId = 1;
+  const timers = new Map();
+  const fakeSetTimeout = (cb, ms) => {
+    const id = nextTimerId++;
+    timers.set(id, { cb, at: nowMs + Math.max(0, Number(ms) || 0) });
+    return id;
+  };
+  const fakeClearTimeout = (id) => { timers.delete(id); };
+  const advanceTime = (deltaMs) => {
+    const target = nowMs + deltaMs;
+    while (true) {
+      let next = null;
+      for (const [id, t] of timers) {
+        if (t.at <= target && (!next || t.at < next.t.at)) next = { id, t };
+      }
+      if (!next) break;
+      timers.delete(next.id);
+      nowMs = next.t.at;
+      next.t.cb();
+    }
+    nowMs = target;
+  };
+
+  // Mock Electron + DesktopIpc trusted-sender enforcement
+  const ipcHandlers = new Map();
+  const appListeners = new Map();
+  const finalizers = [];
+  const themeListeners = new Set();
+  const sentMessages = [];
+  const hudWins = [];
+  let failNextLoad = false;
+  let throwNextCtor = false;
+  let mainFocused = true;
+  let mainDestroyed = false;
+  let otherDestroyed = false;
+  let mainRevealed = 0;
+  let otherRevealed = 0;
+  const mainOnceListeners = new Map();
+  const mainWin = {
+    isDestroyed: () => mainDestroyed,
+    isFocused: () => !mainDestroyed && mainFocused,
+    isMinimized: () => false,
+    restore: () => {},
+    show: () => { mainRevealed += 1; },
+    focus: () => { mainRevealed += 1; },
+    once: (ev, fn) => { mainOnceListeners.set(ev, fn); },
+    removeListener: (ev, fn) => { if (mainOnceListeners.get(ev) === fn) mainOnceListeners.delete(ev); },
+    webContents: { id: 101, send: (ch, p) => sentMessages.push({ win: "main", ch, p }) },
+  };
+  const otherWin = {
+    isDestroyed: () => otherDestroyed,
+    isFocused: () => false,
+    isMinimized: () => false,
+    restore: () => {},
+    show: () => { otherRevealed += 1; },
+    focus: () => { otherRevealed += 1; },
+    webContents: { id: 999, send: (ch, p) => sentMessages.push({ win: "other", ch, p }) },
+  };
+  class FakeBrowserWindow {
+    constructor(opts) {
+      if (throwNextCtor) {
+        throwNextCtor = false;
+        throw new Error("simulated BrowserWindow ctor failure");
+      }
+      this.opts = opts;
+      this.visible = false;
+      this.destroyed = false;
+      this.bounds = null;
+      this.execScripts = [];
+      this.openHandler = null;
+      this.loadedUrl = null;
+      this.workspacesArgs = null;
+      this._once = new Map();
+      this._on = new Map();
+      this._wcOn = new Map();
+      this.webContents = {
+        id: 200 + hudWins.length,
+        setWindowOpenHandler: (fn) => { this.openHandler = fn; },
+        once: (ev, fn) => { this._once.set(ev, fn); },
+        on: (ev, fn) => { this._wcOn.set(ev, fn); },
+        executeJavaScript: async (code) => { this.execScripts.push(code); },
+        send: (ch, p) => sentMessages.push({ win: "hud", ch, p }),
+      };
+      hudWins.push(this);
+    }
+    static getAllWindows() { return [otherWin, mainWin, ...hudWins.filter(w => !w.destroyed)]; }
+    static getFocusedWindow() { return mainFocused ? mainWin : null; }
+    static fromWebContents(wc) { return [mainWin, otherWin].find(w => w.webContents.id === wc?.id) || null; }
+    isDestroyed() { return this.destroyed; }
+    isFocused() { return false; }
+    isVisible() { return this.visible; }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces(...args) { this.workspacesArgs = args; }
+    setBounds(b) { this.bounds = b; }
+    showInactive() { this.visible = true; }
+    hide() { this.visible = false; const fn = this._on.get("hide"); if (fn) fn(); }
+    destroy() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      this.visible = false;
+      const fn = this._on.get("closed");
+      if (fn) fn();
+    }
+    on(ev, fn) { this._on.set(ev, fn); }
+    loadURL(url) {
+      this.loadedUrl = url;
+      if (failNextLoad) {
+        failNextLoad = false;
+        return Promise.reject(new Error("simulated loadURL failure"));
+      }
+      const ready = this._once.get("did-finish-load");
+      if (ready) ready();
+      return Promise.resolve();
+    }
+  }
+  const mockElectron = {
+    BrowserWindow: FakeBrowserWindow,
+    screen: {
+      getCursorScreenPoint: () => ({ x: 500, y: 400 }),
+      getDisplayNearestPoint: () => ({ workArea: { x: 0, y: 25, width: 1512, height: 900 } }),
+    },
+    nativeTheme: {
+      shouldUseDarkColors: false,
+      on: (_ev, fn) => themeListeners.add(fn),
+      removeListener: (_ev, fn) => themeListeners.delete(fn),
+    },
+    app: { focus: () => {} },
+  };
+  const eff = (fn) => ({ *[Symbol.iterator]() { return yield fn; } });
+  const trustedDesktopIpc = {
+    handle: ({ channel, handler }) => eff(() => {
+      ipcHandlers.set(channel, (event, raw) => {
+        if (event?.sender?.id !== 101) throw new Error(`Untrusted sender for ${channel}`);
+        return handler(raw, event)();
+      });
+    }),
+  };
+  const mockAppSvc = {
+    on: (ev, fn) => eff(() => {
+      const list = appListeners.get(ev) || [];
+      list.push(fn);
+      appListeners.set(ev, list);
+    }),
+  };
+  const runGen = (genFn) => {
+    const it = genFn();
+    let step = it.next();
+    while (!step.done) {
+      const val = step.value;
+      step = it.next(typeof val === "function" ? val() : val);
+    }
+    return step.value;
+  };
+  const FakeDate = class extends Date {
+    static now() { return nowMs; }
+  };
+  const ctx = vm.createContext({
+    electron: mockElectron,
+    process: { platform: "darwin" },
+    Date: FakeDate,
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
+    fn: () => (f) => f,
+    fnUntraced: (f) => f,
+    gen: (f) => () => runGen(f),
+    sync: (f) => f,
+    makeIpcMethod: (x) => x,
+    applyNotificationBadge: () => {},
+    fromNullishOr: (x) => x,
+    isWindowDestroyed: (w) => eff(() => w.isDestroyed()),
+    listWindows: eff(() => FakeBrowserWindow.getAllWindows()),
+    DesktopIpc: eff(() => trustedDesktopIpc),
+    ElectronApp: eff(() => mockAppSvc),
+    Platform: eff(() => "darwin"),
+    NotificationBadge: {},
+    Void: {},
+    addFinalizer: (f) => eff(() => { finalizers.push(f); }),
+  });
+  vm.runInContext(`${patchedMain}\nthis.__install = installNotificationBadge; this.__currentMain = currentMainOrFirst; this.__winApi = winApi;`, ctx);
+  runGen(ctx.__install);
+
+  const showIpc = ipcHandlers.get("desktop:show-glass-notification");
+  const clearIpc = ipcHandlers.get("desktop:clear-glass-notifications");
+  assert.ok(showIpc && clearIpc, "DesktopIpc must register both Glass notification channels");
+  const trustedEv = { sender: { id: 101 } };
+
+  // 1. Untrusted sender rejected by DesktopIpc
+  assert.throws(() => showIpc({ sender: { id: 999 } }, { id: "t1", title: "Hi" }), /Untrusted sender/);
+
+  // 2. Focused main window always suppressed (no force bypass)
+  assert.equal(showIpc(trustedEv, { id: "t1", kind: "completion", status: "ready", title: "Done", force: true }), false);
+  assert.equal(hudWins.length, 0);
+
+  // 3. Strict payload validation rejects invalid inputs
+  mainFocused = false;
+  assert.equal(showIpc(trustedEv, null), false);
+  assert.equal(showIpc(trustedEv, []), false);
+  assert.equal(showIpc(trustedEv, { id: "../bad/id", title: "Bad" }), false);
+  assert.equal(showIpc(trustedEv, { id: "ok1", status: "bogus", title: "Bad" }), false);
+  assert.equal(showIpc(trustedEv, { id: "ok2", kind: "evil", title: "Bad" }), false);
+  assert.equal(showIpc(trustedEv, { id: "ok3", title: "Bad", threadId: "bad\nline" }), false);
+
+  // 4. BrowserWindow constructor failure propagates error & resets hudLoading, and loadURL failure recovers cleanly
+  throwNextCtor = true;
+  assert.throws(
+    () => showIpc(trustedEv, { id: "ctorFail1", kind: "completion", status: "ready", title: "Ctor fail", ttlMs: 5000 }),
+    /simulated BrowserWindow ctor failure/,
+    "BrowserWindow constructor error must propagate so renderer falls back to Web Notification",
+  );
+  assert.equal(hudWins.length, 0);
+
+  failNextLoad = true;
+  assert.equal(showIpc(trustedEv, { id: "recover1", kind: "completion", status: "ready", title: "First", ttlMs: 5000 }), true);
+  await Promise.resolve();
+  assert.equal(hudWins[0].destroyed, true, "failed loadURL must destroy broken hudWin");
+  assert.equal(showIpc(trustedEv, { id: "t1", kind: "completion", status: "ready", title: "Done 1", body: "Thread 1", environmentId: "env1", threadId: "th1", ttlMs: 5000 }), true);
+  const hud = hudWins[1];
+  assert.equal(hud.__t3GlassHud, true);
+  assert.equal(hud.visible, true);
+  assert.equal(hud.opts.transparent, true);
+  assert.equal(hud.opts.backgroundColor, "#00000000");
+  assert.equal(hud.opts.vibrancy, "popover", "macOS HUD must enable native popover vibrancy for real-time Liquid Glass blur");
+  assert.equal(hud.opts.visualEffectState, "active", "non-focusable HUD must force active visualEffectState");
+  assert.equal(hud.opts.roundedCorners, true, "macOS HUD must enable native roundedCorners");
+  assert.equal(hud.opts.hasShadow, true, "macOS HUD must use native window shadow");
+  assert.equal(hud.bounds.width, 344);
+  assert.equal(hud.bounds.height, 68, "single notification with body must size tightly to 68px");
+  assert.equal(hud.workspacesArgs[0], true);
+  assert.equal(hud.workspacesArgs[1].visibleOnFullScreen, true);
+  assert.equal(hud.workspacesArgs[1].skipTransformProcessType, true);
+
+  // 5. ElectronWindow helpers ignore hudWin
+  const syncedWins = [];
+  runGen(() => ctx.__winApi.syncAllAppearance((w) => eff(() => { syncedWins.push(w); })));
+  assert.ok(!syncedWins.includes(hud), "syncAllAppearance must skip hudWin");
+  const mainCandidate = ctx.__currentMain();
+  assert.notEqual(mainCandidate, hud, "currentMainOrFirst must never select hudWin");
+
+  // 6. Malformed t3hud URI does not throw
+  assert.equal(hud.openHandler({ url: "t3hud://click/%" }).action, "deny");
+
+  // 7. Hover pauses and resumes with exact remainingMs (no 800ms floor or hardcoded 2600ms)
+  advanceTime(2000); // 3000ms remaining on t1
+  hud.openHandler({ url: "t3hud://hover/1" });
+  advanceTime(8000); // paused: t1 must still exist
+  assert.equal(hud.visible, true);
+  hud.openHandler({ url: "t3hud://hover/0" });
+  advanceTime(2700); // 2700ms < 3000ms remaining -> still visible (proves not hardcoded 2600ms!)
+  assert.equal(hud.visible, true);
+  advanceTime(500); // now past 3000ms remaining + 150ms hide delay -> hides
+  assert.equal(hud.visible, false);
+
+  // 7b. Exact sub-800ms remaining TTL (100ms left before hover -> expires in 100ms, NOT clamped to 800ms)
+  assert.equal(showIpc(trustedEv, { id: "short1", title: "Short remaining", ttlMs: 3000 }), true);
+  advanceTime(2900); // 100ms remaining
+  hud.openHandler({ url: "t3hud://hover/1" });
+  advanceTime(5000); // paused
+  assert.equal(hud.visible, true);
+  hud.openHandler({ url: "t3hud://hover/0" });
+  advanceTime(260); // 100ms remaining + 150ms hide delay -> must hide well before 800ms!
+  assert.equal(hud.visible, false, "hover resume must preserve exact remaining TTL without 800ms inflation");
+
+  // 7c. Hover + render-process-gone crash must clear old queued cards (no zombie resurrection on next notification)
+  assert.equal(showIpc(trustedEv, { id: "crashOld", title: "Before crash", ttlMs: 5000 }), true);
+  hud.openHandler({ url: "t3hud://hover/1" });
+  const onGone = hud._wcOn.get("render-process-gone");
+  assert.ok(onGone, "render-process-gone listener must be attached");
+  onGone();
+  assert.equal(hud.destroyed, true);
+  advanceTime(30_000);
+  assert.equal(showIpc(trustedEv, { id: "crashNew", title: "After crash", ttlMs: 3000 }), true);
+  const hudAfterCrash = hudWins.at(-1);
+  const crashSync = JSON.parse(hudAfterCrash.execScripts.at(-1).slice("window.__t3HudSync(".length, -1));
+  assert.deepEqual(crashSync.items.map(i => i.id), ["crashNew"], "old card from crashed hovered HUD must not resurrect");
+  advanceTime(3200);
+  assert.equal(hudAfterCrash.visible, false, "new card after crash must expire cleanly with zero zombie cards");
+
+  const activeHud = hudWins.at(-1);
+  // 7d. Hiding HUD while hovered resumes remaining TTL timers so old cards never survive as zombies
+  assert.equal(showIpc(trustedEv, { id: "hideOld", title: "Before hide", ttlMs: 5000 }), true);
+  activeHud.openHandler({ url: "t3hud://hover/1" });
+  activeHud.hide();
+  advanceTime(60_000);
+  assert.equal(showIpc(trustedEv, { id: "hideNew", title: "After hide", ttlMs: 3000 }), true);
+  const hideSync = JSON.parse(activeHud.execScripts.at(-1).slice("window.__t3HudSync(".length, -1));
+  assert.deepEqual(hideSync.items.map(i => i.id), ["hideNew"], "old hovered card must expire after HUD hide instead of resurrecting");
+  advanceTime(3200);
+  assert.equal(activeHud.visible, false, "new card after hide must expire cleanly");
+  assert.equal(timers.size, 0, "no orphaned timers should remain after expiration");
+
+  // 8. Hovering & dismissing last card resets hovering so next card auto-dismisses
+  assert.equal(showIpc(trustedEv, { id: "h1", title: "Hover close", ttlMs: 4000 }), true);
+  activeHud.openHandler({ url: "t3hud://hover/1" });
+  activeHud.openHandler({ url: "t3hud://dismiss/h1" });
+  advanceTime(200);
+  assert.equal(activeHud.visible, false);
+  assert.equal(showIpc(trustedEv, { id: "h2", title: "Auto dismiss after hover close", ttlMs: 3000 }), true);
+  advanceTime(3200);
+  assert.equal(activeHud.visible, false, "hovering must reset after last card is dismissed while hovered");
+
+  // 9. Stack eviction caps at 3 + invalid clear args do NOT clear all + groupKey coalesces same thread
+  assert.equal(showIpc(trustedEv, { id: "s1:1", groupKey: "s1", title: "One", ttlMs: 9000 }), true);
+  assert.equal(showIpc(trustedEv, { id: "s1:2", groupKey: "s1", title: "One updated", ttlMs: 9000 }), true);
+  assert.equal(clearIpc(trustedEv, "s1:1"), false, "clearing superseded instance id must not delete replacement s1:2");
+  assert.equal(clearIpc(trustedEv, { bad: true }), false, "invalid clear argument must not wipe active cards");
+  assert.equal(showIpc(trustedEv, { id: "s2:1", groupKey: "s2", title: "Two", ttlMs: 9000 }), true);
+  assert.equal(showIpc(trustedEv, { id: "s3:1", groupKey: "s3", title: "Three", ttlMs: 9000 }), true);
+  assert.equal(showIpc(trustedEv, { id: "s4:1", groupKey: "s4", title: "Four", environmentId: "env1", threadId: "th4", ttlMs: 9000 }), true);
+  const lastSyncCall = activeHud.execScripts.at(-1);
+  const syncedPayload = JSON.parse(lastSyncCall.slice("window.__t3HudSync(".length, -1));
+  assert.deepEqual(syncedPayload.items.map(i => i.id), ["s4:1", "s3:1", "s2:1"], "stack must keep newest 3 cards and evict oldest");
+  assert.equal(activeHud.bounds.height, 46 * 3, "three compact title-only stacked cards must size tightly to 138px");
+
+  // 10. Clicking HUD card reveals ONLY trusted sender mainWin (never otherWin) & emits CLICK_CH
+  activeHud.openHandler({ url: "t3hud://click/s4%3A1" });
+  assert.ok(mainRevealed > 0, "trusted main window must be revealed on click");
+  assert.equal(otherRevealed, 0, "arbitrary non-sender window must never be revealed");
+  assert.equal(sentMessages.at(-1).win, "main");
+  assert.equal(sentMessages.at(-1).ch, "desktop:glass-notification-click");
+  assert.equal(sentMessages.at(-1).p.threadId, "th4");
+
+  // 11. Verify HUD HTML Liquid Glass styling, pointer specular rim, and incremental DOM patching
+  const htmlStr = decodeURIComponent(hud.loadedUrl.slice("data:text/html;charset=utf-8,".length));
+  assert.ok(!htmlStr.includes("rgba(255,255,255,.94)"), "HUD must not use opaque pure-white card background");
+  assert.ok(htmlStr.includes('class="native-glass"'), "macOS HUD must mark body with native-glass class");
+  assert.ok(htmlStr.includes("mask-composite:exclude") && htmlStr.includes("--t3-lg-angle"), "HUD must include Liquid Glass specular rim border");
+  assert.ok(htmlStr.includes("prefers-reduced-transparency:reduce"), "HUD must provide reduced-transparency fallback");
+  assert.ok(htmlStr.includes("left:14px;right:14px;bottom:4px"), "HUD progress bar must be inset to avoid corner clipping");
+  const scriptSrc = htmlStr.slice(htmlStr.indexOf("<script>") + 8, htmlStr.lastIndexOf("</script>"));
+  class FakeEl {
+    constructor(tag) {
+      this.tag = tag;
+      this.className = "";
+      this.textContent = "";
+      this.dataset = {};
+      this.children = [];
+      this.parentNode = null;
+      this.style = { _m: {}, setProperty(k, v) { this._m[k] = v; } };
+      this._cls = new Set();
+      this.classList = {
+        add: (c) => this._cls.add(c),
+        remove: (c) => this._cls.delete(c),
+        toggle: (c, f) => { if (f === undefined ? !this._cls.has(c) : f) this._cls.add(c); else this._cls.delete(c); },
+        contains: (c) => this._cls.has(c),
+      };
+    }
+    get isConnected() { return this.parentNode !== null; }
+    get nextSibling() {
+      if (!this.parentNode) return null;
+      const idx = this.parentNode.children.indexOf(this);
+      return idx >= 0 ? (this.parentNode.children[idx + 1] ?? null) : null;
+    }
+    setAttribute() {}
+    addEventListener() {}
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+    append(...cs) { for (const c of cs) this.appendChild(c); }
+    insertBefore(c, ref) {
+      if (c.parentNode) c.remove();
+      c.parentNode = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    remove() {
+      if (!this.parentNode) return;
+      const idx = this.parentNode.children.indexOf(this);
+      if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      this.parentNode = null;
+    }
+  }
+  const fakeShell = new FakeEl("div");
+  const fakeStack = new FakeEl("div");
+  const fakeBody = new FakeEl("body");
+  const docListeners = new Map();
+  let insertCount = 0;
+  const origInsert = fakeStack.insertBefore.bind(fakeStack);
+  fakeStack.insertBefore = (c, ref) => { insertCount += 1; return origInsert(c, ref); };
+  const hudDomCtx = vm.createContext({
+    document: {
+      body: fakeBody,
+      getElementById: (id) => (id === "shell" ? fakeShell : fakeStack),
+      addEventListener: (ev, fn) => { docListeners.set(ev, fn); },
+      createElement: (t) => new FakeEl(t),
+      createElementNS: (_ns, t) => new FakeEl(t),
+    },
+    window: { open: () => {}, innerWidth: 344, innerHeight: 68 },
+    requestAnimationFrame: (cb) => { cb(); return 1; },
+  });
+  vm.runInContext(scriptSrc, hudDomCtx);
+  const onPointerMove = docListeners.get("pointermove");
+  assert.ok(onPointerMove, "HUD must bind pointermove for specular rim angle");
+  onPointerMove({ clientX: 258, clientY: 17 });
+  assert.ok(fakeShell.style._m["--t3-lg-angle"], "pointermove must update --t3-lg-angle on #shell");
+  assert.equal(fakeShell.style._m["--t3-lg-x"], "75%");
+  assert.equal(fakeShell.style._m["--t3-lg-y"], "25%");
+  hudDomCtx.window.__t3HudSync({ dark: false, hovering: false, items: [{ id: "a", title: "A", tone: "ok", ttlMs: 7000 }] });
+  const cardA = fakeStack.children[0];
+  assert.equal(cardA.className, "card compact", "title-only card must use compact class");
+  assert.equal(insertCount, 1);
+  // Adding card B above card A + toggling dark + adding body to A must NOT recreate or move card A!
+  hudDomCtx.window.__t3HudSync({ dark: true, hovering: false, items: [{ id: "b", title: "B", body: "Detail", tone: "warn", ttlMs: 7000 }, { id: "a", title: "A", body: "Now has body", tone: "ok", ttlMs: 7000 }] });
+  assert.equal(fakeStack.children[1], cardA, "existing card A DOM node must be preserved across new card arrival and theme switch");
+  assert.equal(cardA.className, "card", "card A must switch from compact to full height class when body is added");
+  assert.equal(insertCount, 2, "only newly added card B should trigger insertBefore");
+
+  // 12. Closing main window clears queued items, destroys hudWin, and theme updates never resurrect HUD
+  const onMainClosed = mainOnceListeners.get("closed");
+  assert.ok(onMainClosed, "main window closed listener must be attached");
+  const hudCountBeforeClose = hudWins.length;
+  mainDestroyed = true;
+  otherDestroyed = true;
+  onMainClosed();
+  assert.equal(activeHud.destroyed, true, "closing main window must destroy hudWin so Dock reopen works");
+  for (const listener of themeListeners) listener();
+  assert.equal(hudWins.length, hudCountBeforeClose, "nativeTheme.updated after main window closes must never recreate HUD or resurrect old notifications");
+  for (const fin of finalizers) fin()();
+  assert.equal(themeListeners.size, 0, "finalizer must remove nativeTheme listener");
+
+  // 13. Preload bridge patch
+  const preloadFixture = `contextBridge.exposeInMainWorld("desktopBridge", {\n\tsetNotificationBadge: (badge) => electron.ipcRenderer.invoke(SET_NOTIFICATION_BADGE_CHANNEL, badge),\n});`;
+  const patchedPreload = patchDesktopPreloadBundle(preloadFixture);
+  assert.ok(patchedPreload.includes("showGlassNotification:"));
+  assert.ok(patchedPreload.includes("clearGlassNotifications:"));
+  assert.ok(patchedPreload.includes("onGlassNotificationClick:"));
+  assert.equal(patchDesktopPreloadBundle(patchedPreload), patchedPreload, "preload patch must be idempotent");
+});
+
+test("renderer & settings notification patches handle same-thread coalescing, IPC fallback, popout guard, atomic failure, and async hydration migration", async () => {
+  const mainJsFixture =
+    `function bT(){if(typeof AudioContext>\`u\`)return;let e=gT===void 0;if(gT??=new AudioContext,gT.resume().catch(()=>void 0),e)for(let e of[iT,aT])yT(gT,e).catch(()=>void 0)}async function xT(e,t){if(!gT||gT.state!==\`running\`)return;let n=gT;}function TT(e,t){let n=new Map,r=new Map,i=0,a=null,c=(e,t,r)=>{let i=fT(e,t.id);n.get(i)?.notification.close(),n.set(i,{environmentId:e,threadId:t.id,notification:r}),hT(n.size)},g=()=>{for(let e of n.values())e.notification.close();n.clear(),hT(0)},_=(n,r,a)=>{let{thread:s,status:l}=r;let f=so().notificationMode,g=a===\`completion\`?\`Done\`:\`Need input\`,_={environmentId:n,threadId:s.id};if(!cT(f)||document.visibilityState===\`visible\`&&document.hasFocus()||typeof Notification>\`u\`||Notification.permission!==\`granted\`)return;let v=$o(navigator.platform),y=fT(n,s.id);try{let e=new Notification(g,{body:s.title,tag:v?\`\${y}-\${i+=1}\`:y,silent:!0,requireInteraction:a===\`completion\`&&v});c(n,s,e),e.addEventListener(\`click\`,()=>{e.close(),Br(_)||(window.focus(),window.desktopBridge?.revealWindow().catch(()=>void 0),t.navigate({to:\`/$environmentId/$threadId\`,params:{environmentId:n,threadId:s.id}}))})}catch{}},w=()=>{let e=so().notificationMode;let t=[];if(cT(e)){let e=window.desktopBridge?.onNotificationBadgeClear(g);window.addEventListener(\`focus\`,g),t.push(()=>{e?.(),window.removeEventListener(\`focus\`,g),g()})}};return{dispatch:_,sync:w,tracked:n}}`;
+
+  const patchedMainJs = patchMainNotificationBundle(mainJsFixture);
+  assert.ok(patchedMainJs.includes("__t3GlassNotifPatched"), "must mark TT patched");
+  assert.ok(patchedMainJs.includes("__t3GlassRouter=t"), "must capture non-shadowed outer router parameter");
+  assert.ok(patchedMainJs.includes('if(gT.state==="suspended"){try{await gT.resume()}catch{}}'), "must resume suspended AudioContext");
+  assert.equal(patchMainNotificationBundle(patchedMainJs), patchedMainJs, "main notification patch must be idempotent");
+
+  // Atomic safety: missing click listener, broken AudioContext, missing AudioContext, or outdated patch version leaves source untouched
+  const brokenMainJs = mainJsFixture.replace("onNotificationBadgeClear", "missingAnchor");
+  assert.equal(patchMainNotificationBundle(brokenMainJs), brokenMainJs, "partial match must return original source untouched");
+  const brokenAudioJs = mainJsFixture.replace("gT.state!==`running`", "gT.state!==`broken`");
+  assert.equal(patchMainNotificationBundle(brokenAudioJs), brokenAudioJs, "failed AudioContext patch must abort atomically");
+  const noAudioJs = mainJsFixture.slice(mainJsFixture.indexOf("function TT("));
+  assert.equal(patchMainNotificationBundle(noAudioJs), noAudioJs, "missing AudioContext must not silently pass");
+  const outdatedMainJs = patchedMainJs.replace(/\/\*__t3GlassNotifRenV3\*\//g, "");
+  assert.equal(patchMainNotificationBundle(outdatedMainJs).includes("__t3GlassNotifRenV3"), false, "outdated patched renderer must not falsely satisfy current patch version");
+
+  // Quote-agnostic AudioContext patch works with double quotes ("running") as well as backticks
+  const doubleQuoteMainJs = mainJsFixture.replace("gT.state!==`running`", 'gT.state!=="running"');
+  const patchedDoubleQuote = patchMainNotificationBundle(doubleQuoteMainJs);
+  assert.ok(patchedDoubleQuote.includes('if(gT.state==="suspended"){try{await gT.resume()}catch{}}'), "AudioContext patch must work with double quotes");
+
+  // Execute patched TT end-to-end in vm sandbox
+  const activeIds = new Set();
+  const clearedIds = [];
+  const webNotifs = [];
+  const navigated = [];
+  let badgeCount = 0;
+  let clickCb = null;
+  let showBehavior = async (p) => {
+    for (const old of [...activeIds]) if (old.startsWith(p.groupKey + ":")) activeIds.delete(old);
+    activeIds.add(p.id);
+    return true;
+  };
+  let popoutOpen = false;
+  let focused = false;
+  let currentMode = "notifications-and-sound";
+  let focusHandler = null;
+  let badgeClearHandler = null;
+  const ttCtx = vm.createContext({
+    navigator: { platform: "MacIntel" },
+    document: { visibilityState: "hidden", hasFocus: () => focused },
+    window: {
+      focus: () => {},
+      addEventListener: (ev, fn) => { if (ev === "focus") focusHandler = fn; },
+      removeEventListener: (ev, fn) => { if (ev === "focus" && focusHandler === fn) focusHandler = null; },
+      desktopBridge: {
+        showGlassNotification: (p) => showBehavior(p),
+        clearGlassNotifications: async (id) => { clearedIds.push(id); activeIds.delete(id); },
+        onNotificationBadgeClear: (fn) => { badgeClearHandler = fn; return () => { badgeClearHandler = null; }; },
+        onGlassNotificationClick: (fn) => { clickCb = fn; return () => { clickCb = null; }; },
+        revealWindow: async () => {},
+      },
+    },
+    Notification: class FakeNotif {
+      static permission = "granted";
+      constructor(title, opts) { webNotifs.push({ title, opts }); }
+      addEventListener() {}
+      close() {}
+    },
+    cT: (m) => m !== "off",
+    so: () => ({ notificationMode: currentMode }),
+    $o: () => true,
+    fT: (env, id) => `${env}:${id}`,
+    hT: (cnt) => { badgeCount = cnt; },
+    Br: () => popoutOpen,
+  });
+  const tt = vm.runInContext(`${patchedMainJs}\nTT({}, { navigate: (x) => __nav.push(x) })`, Object.assign(ttCtx, { __nav: navigated }));
+  tt.sync();
+
+  // 1. Consecutive notifications on the SAME thread: old close() must NEVER delete the new card
+  tt.dispatch("env1", { thread: { id: "th1", title: "Step 1" }, status: "ready" }, "completion");
+  await new Promise(r => setImmediate(r));
+  tt.dispatch("env1", { thread: { id: "th1", title: "Step 2" }, status: "approval" }, "input");
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual([...activeIds], ["env1:th1:2"], "second same-thread notification must survive old handle.close()");
+  assert.equal(clearedIds.includes("env1:th1:1"), true);
+  assert.equal(badgeCount, 1);
+
+  // 2. Main returns false (another app window focused): must NOT increment Dock badge
+  badgeCount = 0;
+  showBehavior = async () => false;
+  tt.dispatch("env1", { thread: { id: "th2", title: "Suppressed" }, status: "ready" }, "completion");
+  await new Promise(r => setImmediate(r));
+  assert.equal(badgeCount, 0, "suppressed HUD must not increment Dock badge");
+
+  // 3. IPC rejection falls back cleanly to Web Notification
+  showBehavior = () => Promise.reject(new Error("IPC unavailable"));
+  tt.dispatch("env1", { thread: { id: "th3", title: "Fallback" }, status: "ready" }, "completion");
+  await new Promise(r => setImmediate(r));
+  assert.equal(webNotifs.length, 1, "rejected IPC must fall back to native Web Notification");
+  assert.equal(webNotifs[0].opts.body, "Fallback");
+
+  // 3b. Delayed rejection of an older request on the SAME thread must NOT evict newer HUD or fire stale Web Notification
+  let rejectOld = null;
+  showBehavior = (p) => {
+    if (p.body === "Old pending") return new Promise((_res, rej) => { rejectOld = rej; });
+    for (const old of [...activeIds]) if (old.startsWith(p.groupKey + ":")) activeIds.delete(old);
+    activeIds.add(p.id);
+    return Promise.resolve(true);
+  };
+  const webCountBefore = webNotifs.length;
+  tt.dispatch("env1", { thread: { id: "th4", title: "Old pending" }, status: "ready" }, "completion");
+  tt.dispatch("env1", { thread: { id: "th4", title: "Newer wins" }, status: "approval" }, "input");
+  await new Promise(r => setImmediate(r));
+  const newerId = [...activeIds].find(id => id.startsWith("env1:th4:"));
+  assert.ok(newerId, "newer notification must be active");
+  rejectOld(new Error("late IPC error"));
+  await new Promise(r => setImmediate(r));
+  assert.equal(activeIds.has(newerId), true, "late rejection of superseded request must not clear newer HUD");
+  assert.equal(webNotifs.length, webCountBefore, "late rejection of superseded request must not spawn stale Web Notification");
+
+  // 3c. Turning notificationMode to "off" while an IPC request is in flight invalidates BOTH resolve & reject
+  let rejectAfterOff = null;
+  showBehavior = () => new Promise((_res, rej) => { rejectAfterOff = rej; });
+  tt.dispatch("env1", { thread: { id: "th5", title: "Disabled midflight" }, status: "ready" }, "completion");
+  currentMode = "off";
+  rejectAfterOff(new Error("late reject after off"));
+  await new Promise(r => setImmediate(r));
+  assert.equal(webNotifs.length, webCountBefore, "in-flight rejection after notificationMode=off must not fall back to Web Notification");
+  currentMode = "notifications-and-sound";
+
+  // 3d. Focus/badge clear while IPC is in flight invalidates BOTH late resolve (no stale badge) AND late reject (no stale Web Notification)
+  assert.ok(focusHandler && badgeClearHandler, "focus and badge clear handlers must be registered");
+  let resolveAfterFocus = null;
+  showBehavior = () => new Promise((res) => { resolveAfterFocus = res; });
+  tt.dispatch("env1", { thread: { id: "th6", title: "Focus race resolve" }, status: "ready" }, "completion");
+  focused = true;
+  focusHandler();
+  focused = false;
+  assert.equal(badgeCount, 0);
+  resolveAfterFocus(true);
+  await new Promise(r => setImmediate(r));
+  assert.equal(badgeCount, 0, "late IPC resolve after focus clear must not restore Dock badge");
+  assert.equal(tt.tracked.size, 0, "late IPC resolve after focus clear must not re-add tracked notification");
+
+  let rejectAfterFocus = null;
+  showBehavior = () => new Promise((_res, rej) => { rejectAfterFocus = rej; });
+  tt.dispatch("env1", { thread: { id: "th7", title: "Focus race reject" }, status: "ready" }, "completion");
+  badgeClearHandler();
+  rejectAfterFocus(new Error("late reject after clear"));
+  await new Promise(r => setImmediate(r));
+  assert.equal(webNotifs.length, webCountBefore, "late IPC reject after badge clear must not spawn stale Web Notification");
+
+  // 4. Click listener respects popout window guard Br() before navigating main router
+  assert.ok(clickCb, "onGlassNotificationClick listener must be wired");
+  popoutOpen = true;
+  clickCb({ environmentId: "env1", threadId: "th1" });
+  assert.equal(navigated.length, 0, "open popout thread must activate popout instead of hijacking main router");
+  popoutOpen = false;
+  clickCb({ environmentId: "env1", threadId: "th1" });
+  assert.equal(navigated.length, 1);
+  assert.equal(navigated[0].params.threadId, "th1");
+
+  // 5. Settings permission bypass + settings hydration bridge (including re-patching previously patched bundle)
+  const settingsPanelFixture = `function Bn(){return Notification.requestPermission()}`;
+  const patchedSettingsPanel = patchSettingsNotificationBundle(settingsPanelFixture);
+  assert.ok(patchedSettingsPanel.includes('window.desktopBridge?.showGlassNotification?Promise.resolve("granted"):Notification.requestPermission()'));
+  assert.equal(patchSettingsNotificationBundle(patchedSettingsPanel), patchedSettingsPanel);
+
+  const fullSettingsSrc =
+    `var m$=\`pending\`,q3n=0,W3n={notificationMode:\`off\`};` +
+    `const s={notificationMode:UUe.pipe(W(M(\`off\`))),boringSidebarEnabled:R.pipe(W(M(!1)))};` +
+    `function g$(){return W3n}function _$(e){W3n=e}` +
+    `function r6n(e,t=t6n){let n=m$!==\`ready\`||q3n>0;return n?q3n+=1:_$({...g$(),...e}),n6n(async()=>{if(n)try{m$!==\`ready\`&&await b$()}finally{--q3n}let r=g$();Object.entries(e).every(([e,t])=>r[e]===t)||_$({...r,...e}),await t(g$())}).catch(e=>{console.error(\`persist failed\`,{e})})}`;
+  // Simulate previously patched bundle that already had __t3NativeUpdateSettings without __t3NativeSettingsBridge
+  const prevPatchedSettings = `${fullSettingsSrc}globalThis.__t3NativeUpdateSettings=r6n;`;
+  const upgradedSettings = patchSidebarFocusSettingsBundle(prevPatchedSettings);
+  assert.ok(upgradedSettings.includes('notificationMode:UUe.pipe(W(M("notifications-and-sound")))'));
+  assert.ok(upgradedSettings.includes("globalThis.__t3NativeSettingsBridge="), "must expose hydration-aware bridge even on previously patched bundle");
+  assert.equal(patchSidebarFocusSettingsBundle(upgradedSettings), upgradedSettings);
+
+  // Execute runtime tryInitDesktopNotif against async hydration + persist failure retry
+  const runtimeJs = buildInjectedAssets("zh").runtimeJsText;
+  const initStart = runtimeJs.indexOf("let notifInitRunning = false;");
+  const initEnd = runtimeJs.indexOf("window.setTimeout(tryInitDesktopNotif, 900);", initStart);
+  assert.ok(initStart !== -1 && initEnd > initStart, "tryInitDesktopNotif must exist in runtime JS");
+  const initSnippet = runtimeJs.slice(initStart, initEnd);
+
+  let hydratedReady = false;
+  let persistShouldFail = true;
+  let storedSettings = { notificationMode: "off" };
+  const ls = new Map();
+  const sCtx = vm.createContext({
+    UUe: { pipe: (x) => x }, W: (x) => x, M: (x) => x, R: { pipe: (x) => x },
+    n6n: (fn) => Promise.resolve().then(fn),
+    b$: async () => {
+      if (!hydratedReady) throw new Error("still hydrating");
+      sCtx.m$ = "ready";
+      sCtx.W3n = { ...storedSettings };
+    },
+    t6n: async (next) => {
+      if (persistShouldFail) throw new Error("disk error");
+      storedSettings = { ...next };
+    },
+    console: { error: () => {} },
+    localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
+    window: {
+      desktopBridge: { showGlassNotification: async () => true },
+      localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
+    },
+  });
+  vm.runInContext(`${upgradedSettings}\nwindow.__t3NativeSettingsBridge=globalThis.__t3NativeSettingsBridge;\n${initSnippet}\nthis.__tryInit=tryInitDesktopNotif;`, sCtx);
+
+  // Attempt 1: hydration fails -> must NOT set migration flag
+  await sCtx.__tryInit();
+  assert.equal(ls.get("t3-glass:notif-init:v1"), undefined);
+
+  // Attempt 2: hydration ready, persist fails -> must NOT set migration flag
+  hydratedReady = true;
+  await sCtx.__tryInit();
+  assert.equal(ls.get("t3-glass:notif-init:v1"), undefined);
+
+  // Attempt 3: persist succeeds -> upgrades to notifications-and-sound and sets migration flag
+  persistShouldFail = false;
+  await sCtx.__tryInit();
+  assert.equal(storedSettings.notificationMode, "notifications-and-sound");
+  assert.equal(ls.get("t3-glass:notif-init:v1"), "1");
+
+  // 5b. Merged bundle atomicity: main + SettingsPanels + diffRendering in ONE file preserves all markers without overwriting
+  const mergedBundle = `${mainJsFixture}\n${settingsPanelFixture}\n${prevPatchedSettings}`;
+  let mergedPatched = patchMainNotificationBundle(mergedBundle);
+  mergedPatched = patchSettingsNotificationBundle(mergedPatched);
+  mergedPatched = patchNotificationSettingsBundle(mergedPatched);
+  assert.ok(mergedPatched.includes("__t3GlassNotifPatched"), "merged bundle must preserve main notification patch");
+  assert.ok(mergedPatched.includes('showGlassNotification?Promise.resolve("granted"):Notification.requestPermission()'), "merged bundle must preserve SettingsPanels patch");
+  assert.ok(mergedPatched.includes("__t3NativeSettingsBridge="), "merged bundle must preserve settings bridge");
+  assert.ok(mergedPatched.includes('notificationMode:UUe.pipe(W(M("notifications-and-sound")))'), "merged bundle must preserve schema default");
+
+  // Attempt 4: user explicitly turns notifications back to "off" -> never overwritten again
+  storedSettings.notificationMode = "off";
+  sCtx.W3n = { notificationMode: "off" };
+  await sCtx.__tryInit();
+  assert.equal(storedSettings.notificationMode, "off", "explicit user off preference must never be overwritten after one-time init");
+
+  // Attempt 5 (fresh run): first persist fails, then user actively changes mode to "sound" -> retry MUST NOT overwrite user's "sound"!
+  ls.clear();
+  storedSettings = { notificationMode: "off" };
+  persistShouldFail = true;
+  const sCtx2 = vm.createContext({
+    UUe: { pipe: (x) => x }, W: (x) => x, M: (x) => x, R: { pipe: (x) => x },
+    n6n: (fn) => Promise.resolve().then(fn),
+    b$: async () => { sCtx2.m$ = "ready"; sCtx2.W3n = { ...storedSettings }; },
+    t6n: async (next) => {
+      if (persistShouldFail) throw new Error("disk error");
+      storedSettings = { ...next };
+    },
+    console: { error: () => {} },
+    localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
+    window: {
+      desktopBridge: { showGlassNotification: async () => true },
+      localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
+    },
+  });
+  vm.runInContext(`${upgradedSettings}\nwindow.__t3NativeSettingsBridge=globalThis.__t3NativeSettingsBridge;\n${initSnippet}\nthis.__tryInit=tryInitDesktopNotif;`, sCtx2);
+  await sCtx2.__tryInit(); // Attempt 1: persist fails, optimistic W3n becomes notifications-and-sound
+  assert.equal(ls.get("t3-glass:notif-init:v1"), undefined);
+  // User actively selects "sound" and persists it
+  persistShouldFail = false;
+  await sCtx2.window.__t3NativeSettingsBridge.update({ notificationMode: "sound" });
+  assert.equal(storedSettings.notificationMode, "sound");
+  // Retry fires -> sees user changed setting -> must keep "sound" and stop migrating!
+  await sCtx2.__tryInit();
+  assert.equal(storedSettings.notificationMode, "sound", "migration retry must never overwrite user's active choice");
+  assert.equal(ls.get("t3-glass:notif-init:v1"), "1");
+
+  // Attempt 6 (cross-restart & pre-900ms user off): migration fails -> user saves "off" -> page reloads -> "off" survives!
+  ls.clear();
+  storedSettings = { notificationMode: "off" };
+  persistShouldFail = true;
+  const makeSettingsPage = () => {
+    const pCtx = vm.createContext({
+      UUe: { pipe: (x) => x }, W: (x) => x, M: (x) => x, R: { pipe: (x) => x },
+      n6n: (fn) => Promise.resolve().then(fn),
+      b$: async () => { pCtx.m$ = "ready"; pCtx.W3n = { ...storedSettings }; },
+      t6n: async (next) => {
+        if (persistShouldFail) throw new Error("disk error");
+        storedSettings = { ...next };
+      },
+      console: { error: () => {} },
+      localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
+      window: {
+        desktopBridge: { showGlassNotification: async () => true },
+        localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, v) },
+      },
+    });
+    vm.runInContext(`${upgradedSettings}\nwindow.__t3NativeSettingsBridge=globalThis.__t3NativeSettingsBridge;\n${initSnippet}\nthis.__tryInit=tryInitDesktopNotif;this.__userUpdate=r6n;`, pCtx);
+    return pCtx;
+  };
+  const page1 = makeSettingsPage();
+  await page1.__tryInit(); // migration persist fails
+  assert.equal(ls.get("t3-glass:notif-init:v1"), undefined);
+  persistShouldFail = false;
+  await page1.__userUpdate({ notificationMode: "off" }); // user explicitly saves "off"
+  assert.equal(ls.get("t3-glass:notif-init:v1"), "1", "user setting notificationMode must mark migration done immediately");
+  const page2 = makeSettingsPage(); // restart before next timer
+  await page2.__tryInit();
+  assert.equal(storedSettings.notificationMode, "off", "explicit user off must survive across page restart");
+
+  // Pre-900ms user off on fresh install (before tryInitDesktopNotif ever runs)
+  ls.clear();
+  storedSettings = { notificationMode: "off" };
+  persistShouldFail = false;
+  const page3 = makeSettingsPage();
+  await page3.__userUpdate({ notificationMode: "off" });
+  await page3.__tryInit();
+  assert.equal(storedSettings.notificationMode, "off", "explicit user off before 900ms timer must never be overwritten");
 });

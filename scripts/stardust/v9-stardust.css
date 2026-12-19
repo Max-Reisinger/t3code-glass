@@ -2089,21 +2089,21 @@ button.t3-tel-btn-danger:hover {
   z-index: 1;
 }
 
-/* Crisp Thread Rows & Frosted Active Pill on Luminous White Glass */
+/* Crisp Thread Rows & Frosted Liquid Glass Active Capsule */
 [data-slot="sidebar"][data-side="left"] [data-thread-item],
 [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"] {
-  border-radius: 8px !important;
+  border-radius: 12px !important;
   transition: background 150ms ease, box-shadow 150ms ease !important;
 }
 [data-slot="sidebar"][data-side="left"] [data-thread-item]:hover,
 [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"]:hover {
-  background: rgba(15, 23, 42, 0.04) !important;
+  background: rgba(15, 23, 42, 0.045) !important;
 }
 .dark [data-slot="sidebar"][data-side="left"] [data-thread-item]:hover,
 .dark [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"]:hover,
 [data-theme="dark"] [data-slot="sidebar"][data-side="left"] [data-thread-item]:hover,
 [data-theme="dark"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"]:hover {
-  background: rgba(255, 255, 255, 0.06) !important;
+  background: rgba(255, 255, 255, 0.068) !important;
 }
 [data-slot="sidebar"][data-side="left"] [data-thread-item][data-active="true"],
 [data-slot="sidebar"][data-side="left"] [data-thread-item][aria-current="page"],
@@ -2111,12 +2111,13 @@ button.t3-tel-btn-danger:hover {
 [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"][aria-current="page"] {
   background: linear-gradient(
     180deg,
-    rgba(244, 246, 250, 0.92) 0%,
-    rgba(238, 241, 247, 0.85) 100%
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(238, 242, 249, 0.88) 100%
   ) !important;
   box-shadow:
     inset 0 1px 0 #ffffff,
-    0 0 0 0.5px rgba(15, 23, 42, 0.06) !important;
+    0 0 0 1px rgba(15, 23, 42, 0.095),
+    0 4px 12px -4px rgba(15, 23, 42, 0.10) !important;
 }
 .dark [data-slot="sidebar"][data-side="left"] [data-thread-item][data-active="true"],
 .dark [data-slot="sidebar"][data-side="left"] [data-thread-item][aria-current="page"],
@@ -2126,10 +2127,15 @@ button.t3-tel-btn-danger:hover {
 [data-theme="dark"] [data-slot="sidebar"][data-side="left"] [data-thread-item][aria-current="page"],
 [data-theme="dark"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"][data-active="true"],
 [data-theme="dark"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-menu-button"][aria-current="page"] {
-  background: rgba(255, 255, 255, 0.065) !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.075) 100%
+  ) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 0 0 0.5px rgba(255, 255, 255, 0.10) !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 0 0 1px rgba(255, 255, 255, 0.24),
+    0 8px 18px -6px rgba(0, 0, 0, 0.38) !important;
 }
 
 /* Preserve the native thread order, status icons, and project/group controls. */
@@ -3395,7 +3401,7 @@ html[data-t3-scrolling="1"] [data-slot="sidebar"][data-side="left"] [data-slot="
   position: absolute !important;
   top: 0 !important;
   left: 0 !important;
-  border-radius: 8px !important;
+  border-radius: 12px !important;
   pointer-events: none !important;
   z-index: 0 !important;
   opacity: 0;
@@ -3407,7 +3413,7 @@ html[data-t3-scrolling="1"] [data-slot="sidebar"][data-side="left"] [data-slot="
   will-change: transform;
 }
 
-/* Hover Ghost Glider — Soft Magnetic Mist Capsule (120Hz ProMotion 145ms) */
+/* Hover Ghost Glider — Soft Frosted Liquid Glass Capsule (120Hz ProMotion 145ms) */
 .t3-inspora-hover-pill {
   background: rgba(15, 23, 42, 0.048) !important;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72) !important;
@@ -3419,54 +3425,43 @@ html[data-t3-scrolling="1"] [data-slot="sidebar"][data-side="left"] [data-slot="
 }
 .dark .t3-inspora-hover-pill,
 [data-theme="dark"] .t3-inspora-hover-pill {
-  background: rgba(255, 255, 255, 0.068) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11) !important;
+  background: rgba(255, 255, 255, 0.075) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14) !important;
 }
 
-/* Active Liquid Crystal Pill — Sculpted Luminous Capsule + Left Platinum Accent Bar (210ms) */
+/* Active Liquid Glass Pill — Frosted Luminous Rim Capsule (210ms) */
 .t3-inspora-active-pill {
   background: linear-gradient(
     180deg,
-    rgba(245, 247, 250, 0.96) 0%,
-    rgba(236, 240, 247, 0.90) 100%
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(238, 242, 249, 0.88) 100%
   ) !important;
   box-shadow:
     inset 0 1px 0 #ffffff,
-    0 0 0 1px rgba(15, 23, 42, 0.08),
-    0 2px 6px -2px rgba(15, 23, 42, 0.08) !important;
+    0 0 0 1px rgba(15, 23, 42, 0.095),
+    0 4px 12px -4px rgba(15, 23, 42, 0.10) !important;
   transition:
     transform 210ms cubic-bezier(0.22, 1, 0.36, 1),
     width 210ms cubic-bezier(0.22, 1, 0.36, 1),
     height 210ms cubic-bezier(0.22, 1, 0.36, 1),
     opacity 140ms ease !important;
 }
-.t3-inspora-active-pill::before {
-  content: "";
-  position: absolute;
-  left: 4px;
-  top: 22%;
-  bottom: 22%;
-  width: 2px;
-  border-radius: 999px;
-  background: linear-gradient(180deg, #475569 0%, #0f172a 100%);
-  opacity: 0.72;
+.t3-inspora-active-pill::before,
+.dark .t3-inspora-active-pill::before,
+[data-theme="dark"] .t3-inspora-active-pill::before {
+  display: none !important;
 }
 .dark .t3-inspora-active-pill,
 [data-theme="dark"] .t3-inspora-active-pill {
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.085) 0%,
-    rgba(255, 255, 255, 0.045) 100%
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.075) 100%
   ) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 0 0 0.75px rgba(255, 255, 255, 0.055),
-    0 6px 14px -4px rgba(0, 0, 0, 0.25) !important;
-}
-.dark .t3-inspora-active-pill::before,
-[data-theme="dark"] .t3-inspora-active-pill::before {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.95) 0%, rgba(203, 213, 225, 0.72) 100%);
-  opacity: 0.78;
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 0 0 1px rgba(255, 255, 255, 0.24),
+    0 8px 18px -6px rgba(0, 0, 0, 0.38) !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
