@@ -12,6 +12,7 @@ import {
   patchSettingsNotificationBundle,
   patchServerBundle,
   patchQuotaPublisherBundle,
+  patchRouterViewTransitionBundle,
   patchSidebarFocusBundle,
   patchSidebarFocusSettingsBundle,
 } from "../scripts/patch-asar.mjs";
@@ -1548,6 +1549,7 @@ test("bootQuotaUiRuntime physically disconnects body i18n MutationObserver when 
     initLiquidGlass: () => {},
     initInsporaSidebarGlider: () => {},
     initMicroMotionSuite: () => {},
+    initZenFluidRibbon: () => {},
     getLang: () => currentLang,
     applyDomI18n: () => {},
     setTimeout: () => 1,
@@ -2400,4 +2402,290 @@ test("renderer & settings notification patches handle same-thread coalescing, IP
   await page3.__userUpdate({ notificationMode: "off" });
   await page3.__tryInit();
   assert.equal(storedSettings.notificationMode, "off", "explicit user off before 900ms timer must never be overwritten");
+});
+
+test("v0.1.17 bundles patch cleanly: ChatView without usage.providers, React Compiler sidebarFocus, merged server+publisher, and Option-based Antigravity guards", () => {
+  // 1. ChatView v0.1.17 (usage omits providers, lifted composer form Xh, right sidebar cwd:e.gitCwd)
+  const cv17 = [
+    "var $w=po(null);",
+    "function eT(e){let _=au(m!==null&&g!==null?g:$w)??l;return _}",
+    "function IF(e){return e.usageLimitsShowUsed}",
+    "function MF(e){let {environmentId:n,cwd:o}=e,u=Cr(au(gs.providersValueAtom(n))??Hs,o),d=Es(IF);return [u,d]}",
+    "var eP=(0,Z.memo)(function(e){let t=(0,Q.c)(102),{activeThreadEnvironmentId:n}=e;return null});",
+    "var _M=(0,Z.memo)(function(e){let t=(0,Q.c)(1445),n=wr(),r=ru(),{composerDraftTarget:i,environmentId:a,routeThreadRef:m,activeThread:b,activeThreadRuns:x,phase:E,canInterrupt:D}=e;",
+    'let Zh;Zh=(0,$.jsxs)(`form`,{ref:vo,"data-chat-composer-form":`true`,...Jm,children:[Ym,nh,rh,Xh]}),t[1426]=qu;return Zh});',
+    "function ChatView(){",
+    "let ld=vF({providers:nc,driverKind:sc,instanceId:cc,lockedInstanceId:null});",
+    "const head=(0,$.jsx)(eP,{activeThreadEnvironmentId:t.environmentId,activeThreadId:t.id,x:1});",
+    "let x0=1,Rv;t[602]!==rs?(Rv=Bd?(0,$.jsx)(_M,{canOperateThread:x,reportedModelSelection:Me,routeThreadRef:O,activeThread:qr,activeThreadRuns:q?.runs??AR}):null):Rv=t[603];",
+    "const det=(0,$.jsx)(fL,{usage:{providerInstanceId:cc,model:uc,sources:vs?.usageLimitSources??ER,contextWindow:dl},taskList:K0}),(0,$.jsx)(J5,{threadKey:ua,environmentId:B0,threadId:V0});",
+    "const blocks={relationships:t===`full`&&!e.draftId&&(n.lineage||n.sideChats)?(0,$.jsx)(bI,{environmentId:e.environmentId,threadId:e.threadId,showLineage:n.lineage,showSideChats:n.sideChats}):null,usage:n.usage?(0,$.jsx)(MF,{...e.usage,environmentId:e.environmentId,cwd:e.gitCwd}):null,context:n.context&&e.usage.contextWindow?(0,$.jsx)(RF,{usage:e.usage.contextWindow}):null};",
+    "return [head,Rv,det,blocks];}",
+  ].join("");
+  const patchedCv17 = patchChatTopbarBundle(cv17);
+  assert.ok(patchedCv17.includes("function __t3UseShowUsed(){return Es(IF)}"), "v0.1.17 quotaDirection must bind Es(IF)");
+  assert.ok(patchedCv17.includes("function __t3UseLiveProviders(envId,cwd,fallback){const __raw=au(envId?gs.providersValueAtom(envId):$w);const __arr=Cr(__raw??Hs,cwd??null);"), "v0.1.17 telemetry & sidebar must subscribe to live gs.providersValueAtom(envId)");
+  assert.ok(patchedCv17.includes("usage:{activeModel:qr?.modelSelection?.model??null,providers:nc,providerInstanceId:cc,model:uc,"), "v0.1.17 ChatView usage object must receive activeModel and providers:nc");
+  assert.ok(patchedCv17.includes("children:[Ym,nh,rh,Xh,(0,$.jsx)(__T3ComposerTelemetryStrip,"), "v0.1.17 lifted composer form must mount telemetry strip");
+  assert.ok(patchedCv17.includes("usage:n.usage?(0,$.jsx)(__T3LedQuotaSidebar,{...e.usage,environmentId:e.environmentId,threadId:e.threadId,cwd:e.gitCwd,Fallback:MF}):null"), "v0.1.17 right sidebar must pass threadId and cwd to __T3LedQuotaSidebar");
+  assert.ok(patchedCv17.includes("subscribeComposerLive"), "__T3LedQuotaSidebar must subscribe to live composer providers updates");
+  assert.ok(patchedCv17.includes("relationships:!e.draftId&&(n.lineage||n.sideChats)?"), "Side chats permanence must apply on v0.1.17");
+
+  // 2. main.js v0.1.17 (wider pinnedThreads..projectFolders destructure + React Compiler lifted Cs header)
+  const main17 = [
+    "function xfe(e){return e.boringSidebarEnabled}",
+    "function KM(){",
+    "let de=kl(xfe),[a,o]=(0,Z.useState)(``),[s,c]=(0,Z.useState)(null);",
+    "let {pinnedThreads:Hn,draggableThreadKeys:Un,activeThreads:Wn,workingThreads:Gn,snoozedThreads:Kn,settledThreads:qn,visibleThreads:Jn,inboxReturnAt:Yn,workingShelfEnabled:Xn,snoozeNow:Zn,searchableThreads:Qn,settledVisibleCount:$n,settledCount:er,olderSettledShelf:tr,olderSettledFailed:nr,hiddenSettledCount:rr,showMoreSettled:ir,settledShelfExpanded:ar,toggleSettledShelf:or,snoozedShelfExpanded:sr,toggleSnoozedShelf:cr,workingShelfExpanded:lr,toggleWorkingShelf:ur,projectFolders:dr,toggleProjectFolder:fr,toggleProjectFolderShowAll:pr,renderedSettledThreads:mr,visibleSnoozedThreads:_r,visibleWorkingThreads:vr,orderedThreadKeys:yr,threadByKey:br,settledThreadKeys:xr,snoozedThreadKeys:Sr,sectionByThreadKey:Cr,pinnedKeys:wr}=ode();",
+    "let {outlines:Lr,groupOutlines:Rr,groupOutlinesByGroup:zr}=lce();",
+    "let s1=o&&!r.group&&yne(n)?`working`:`active`;",
+    "let s2=u?q_(o.map(e=>({...e,lastVisitedAt:1}))):null;",
+    "let s3={orderedThreadKeys:ae.map(IX),threadByKey:new Map};",
+    "let Cs;t[383]!==gs||t[384]!==Ss?(Cs=(0,Q.jsx)(fC,{className:`z-[1]`,onBlur:gs,children:Ss}),t[383]=gs,t[384]=Ss,t[385]=Cs):Cs=t[385];",
+    "let list=(()=>{let a=[];for(let r of e.threads)a.push(t(r,`active`,n));case`settled-placeholder`:a.push((0,Q.jsx)(EX,{},`settled-placeholder`))}return a})(),rest;",
+    "return [Cs,list];}",
+  ].join("");
+  const patchedMain17 = patchSidebarFocusBundle(main17);
+  assert.ok(patchedMain17.includes("const Cs=(0,Z.useMemo)(()=>(0,Q.jsxs)(fC,{className:\"z-[1] t3-sb-hdr-row\",onBlur:gs,children:[Ss,(0,Q.jsx)(__T3SidebarFocusBar,"), "v0.1.17 lifted Cs must wrap focus bar in useMemo depending on boringSidebarEnabled");
+  assert.ok(patchedMain17.includes("t3-sb-shelf"), "v0.1.17 sidebar hierarchy must mount shelf");
+  assert.equal(patchSidebarFocusBundle(patchedMain17), patchedMain17, "v0.1.17 sidebarFocus patch must be idempotent");
+
+  // 3. server.mjs v0.1.17 (merged makeAntigravityProvider + publishEnrichedSnapshot, Option.none() cfg guard)
+  const srv17 = [
+    "const sM=U(`makeManagedServerProvider`)(function*(e){let l=yield*u4({});let v=U(`publishEnrichedSnapshot`)(function*(e,t){let n=yield*h4(l,n=>{if(n.enrichmentGeneration!==e)return[null,n];let r=withUsageLimits(t,n.snapshot.usageLimits);return n.published&&rs(n.snapshot,r)?[null,n]:[r,{...n,snapshot:r,published:!0}]});});return{}});",
+    "const FN=U(`makeAntigravityProvider`)(function*(e,t){let c=yield*r2({draft:s,authRevision:0,supportsAudioInput:!1});let g=M(function*(){let h=yield*t2(c);yield*i2(c,e=>e.draft.auth.status===`unauthenticated`?e:{...e,draft:{...e.draft,x:1}})});",
+    "let w=U(`AntigravityProvider.refreshUsage`)(function*(e=!1){if(!t.probeUsage)return;if(!(yield*b))return yield*E;});",
+    "let k=yield*sM({resolveMaintenance:()=>O,enrichSnapshot:({getSnapshot:e,publishSnapshot:n})=>Op(a2(c)).pipe(Rf(H(function*({draft:r}){let i=yield*e;i.usageLimits?.windows.length&&i.auth.email!==r.auth.email||(yield*n(yield*t.stampIdentity(r)))})))});",
+    "let ss=U(`AntigravityProvider.onSessionStarted`)(function*(n){let D=$y(c,e=>{let{message:i,...c}=e.draft,m=S;return[b,{draft:{...c,models:buildAntigravityModelsFromSession(n.sessionSetupResult,f),...isOtherAccount(c,m)?{usageLimits:void 0}:{}}}]});});",
+    "let co=U(`AntigravityProvider.onConfigOptionsUpdated`)(function*(e,t){yield*e2(c,t=>{if(t.draft.auth.status!==`authenticated`)return Gs();let r=buildAntigravityModelsFromSession({configOptions:e},f);return rs(t.draft.models,r)?Gs():Xo({...t,draft:{...t.draft,models:r}})})});",
+    "let re=U(`AntigravityProvider.clearAccountMetadata`)(function*(){if(yield*T,!e.enabled)return;});",
+    "});",
+    "let Te=yield*GN({profileDirectory:ee,authMethod:w.authMethod}),Ee=yield*FN(C,{environment:E});",
+    "let q1=ul({try:()=>new Promise((r)=>r())}),q2=yield*wl([a,b],{concurrency:`unbounded`});",
+  ].join("");
+  const srv17AfterServer = patchServerBundle(srv17);
+  assert.ok(srv17AfterServer.includes("quotaFromProviderDraft:!0"), "v0.1.17 makeAntigravityProvider must enable quotaFromProviderDraft");
+  assert.ok(srv17AfterServer.includes("profileDirectory:ee,environment:E"), "v0.1.17 caller must forward profileDirectory");
+  assert.ok(srv17AfterServer.includes("if(r.length===0)return Gs();/*__t3AgyCfgGuard*/"), "v0.1.17 onConfigOptionsUpdated guard must return Option.none() Gs(), never undefined");
+  assert.ok(srv17AfterServer.includes("__t3AgyM"), "v0.1.17 onSessionStarted guard must preserve models with isOtherAccount(c,m)");
+  const srv17AfterPub = patchQuotaPublisherBundle(srv17AfterServer);
+  assert.ok(srv17AfterPub.includes("__t3QuotaFromDraft?"), "merged v0.1.17 server bundle must still patch publishEnrichedSnapshot even after quotaFromProviderDraft:!0 is injected");
+  assert.equal(patchQuotaPublisherBundle(srv17AfterPub), srv17AfterPub, "v0.1.17 quota publisher patch must be idempotent");
+});
+
+test("Scheme G Zen Fluid Ribbon CSS and runtime orchestrator hide redundant buttons, parse rolling digits cleanly, and toggle drawers", () => {
+  const assets = buildInjectedAssets("zh");
+  const css = assets.cssText;
+  const js = assets.runtimeJsText;
+
+  // 1. CSS invariants for Scheme G (Light + Dark, zero-reflow drawers, hidden native details toggle, no bottom dock clutter)
+  assert.ok(css.includes('html[data-t3-zen="on"] [data-slot="sidebar-wrapper"]'), "Zen light warm pearl canvas must be scoped to data-t3-zen=on");
+  assert.ok(css.includes('html[data-t3-zen="on"].dark [data-slot="sidebar-wrapper"]'), "Zen dark velvet canvas must be scoped to dark + data-t3-zen=on");
+  assert.ok(css.includes('html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-gap"]'), "Zen must zero sidebar-gap to avoid layout reflow");
+  assert.ok(css.includes('html[data-t3-zen="on"]:not([data-t3-zen-left="open"]) [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"]'), "Closed left Zen drawer must hide with visibility:hidden");
+  assert.ok(css.includes('html[data-t3-zen="on"]:not([data-t3-zen-right="open"]) [data-thread-details-panel="inline"]'), "Closed right Zen drawer must hide with visibility:hidden");
+  assert.ok(css.includes('html[data-t3-zen="on"] [data-thread-panel-toggle]'), "Zen must hide redundant native thread details button");
+  assert.ok(!css.includes(".t3-zen-dock-launcher"), "Removed bottom-left floating buttons must stay absent");
+  assert.ok(css.includes("@keyframes t3-zen-thread-glide"), "Zen 240ms GPU thread glide animation must exist");
+  assert.ok(js.includes("initZenFluidRibbon();"), "bootQuotaUiRuntime must boot initZenFluidRibbon()");
+
+  // 2. Execute initZenFluidRibbon() in an isolated DOM sandbox with real __T3RollNum odometer drums
+  const start = js.indexOf("function initZenFluidRibbon()");
+  const end = js.indexOf("let __t3RuntimeBooted = false;");
+  assert.ok(start > 0 && end > start, "initZenFluidRibbon source must exist");
+  const zenSrc = js.slice(start, end);
+
+  class MiniEl {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase();
+      this.nodeType = 1;
+      this.className = "";
+      this.attrs = Object.create(null);
+      this.style = {};
+      this.children = [];
+      this.childNodes = this.children;
+      this.parentNode = null;
+      this.isConnected = true;
+      this.listeners = new Map();
+      this._text = "";
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    hasAttribute(k) { return k in this.attrs; }
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+    removeChild(c) {
+      const idx = this.children.indexOf(c);
+      if (idx >= 0) this.children.splice(idx, 1);
+      c.parentNode = null;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      if (!this.listeners.has(type)) return;
+      this.listeners.set(type, this.listeners.get(type).filter((x) => x !== fn));
+    }
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this._text + this.children.map((c) => c.textContent || "").join("");
+    }
+    set textContent(v) {
+      this._text = String(v);
+      this.children.length = 0;
+    }
+    querySelector(sel) {
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.nodeType !== 1) continue;
+          if (sel === ".t3-tel-ctx-card .t3-roll-num" && c.className.includes("t3-roll-num") && c.parentNode?.className?.includes("t3-tel-ctx-card")) return c;
+          if (sel === ".t3-tel-speed-big .t3-roll-num" && c.className.includes("t3-roll-num") && c.parentNode?.className?.includes("t3-tel-speed-big")) return c;
+          const found = walk(c);
+          if (found) return found;
+        }
+        return null;
+      };
+      return walk(this);
+    }
+  }
+
+  const mkText = (s) => ({ nodeType: 3, nodeValue: String(s), textContent: String(s) });
+  const mkRoll = (label) => {
+    const roll = new MiniEl("span");
+    roll.className = "t3-roll-num";
+    roll.setAttribute("aria-label", label);
+    const hiddenDrum = new MiniEl("span");
+    hiddenDrum.className = "t3-roll-col";
+    hiddenDrum.setAttribute("aria-hidden", "true");
+    hiddenDrum.appendChild(mkText("01234567890123456789"));
+    roll.appendChild(hiddenDrum);
+    return roll;
+  };
+
+  const docEl = new MiniEl("html");
+  const body = new MiniEl("body");
+  const inlinePanel = new MiniEl("div");
+
+  // Simulate real __T3RollNum odometer DOM that previously caused "789%" & "01234567890123456789 tok/s"
+  const detailsCard = new MiniEl("div");
+  const ctxCard = new MiniEl("div");
+  ctxCard.className = "t3-tel-ctx-card";
+  ctxCard.appendChild(mkText("上下文 "));
+  ctxCard.appendChild(mkRoll("44%"));
+  const spdWrap = new MiniEl("div");
+  spdWrap.className = "t3-tel-speed-big";
+  spdWrap.appendChild(mkRoll("29"));
+  spdWrap.appendChild(mkText(" tok/s"));
+  const quotaWrap = new MiniEl("div");
+  quotaWrap.appendChild(mkText("Gemini · 每周额度 "));
+  quotaWrap.appendChild(mkRoll("95%"));
+  detailsCard.appendChild(ctxCard);
+  detailsCard.appendChild(spdWrap);
+  detailsCard.appendChild(quotaWrap);
+
+  const titleControls = new MiniEl("div");
+  titleControls.getBoundingClientRect = () => ({ left: 1120, width: 100 });
+
+  const storage = new Map();
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const timers = [];
+
+  const doc = {
+    hidden: false,
+    documentElement: docEl,
+    body,
+    createElement: (t) => new MiniEl(t),
+    createTextNode: mkText,
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    removeEventListener: (type, fn) => {
+      if (docListeners.has(type)) docListeners.set(type, docListeners.get(type).filter((x) => x !== fn));
+    },
+    querySelector: (sel) => {
+      if (sel === '[data-thread-details-panel="inline"]') return inlinePanel;
+      if (sel === "[data-thread-details-card]") return detailsCard;
+      if (sel === "[data-workspace-titlebar-controls]") return titleControls;
+      return null;
+    },
+  };
+  const win = {
+    innerWidth: 1280,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+    },
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener: () => {},
+    setTimeout: (fn) => { timers.push(fn); return timers.length; },
+    clearTimeout: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+  };
+
+  const sandbox = { window: win, document: doc, globalThis: { __t3QuotaUi: { isZh: () => true } }, Set, Map, Math, String, Boolean, Number, parseInt };
+  vm.runInNewContext(`${zenSrc}\ninitZenFluidRibbon();`, sandbox);
+
+  assert.equal(docEl.getAttribute("data-t3-zen"), "on", "Zen mode must default to on");
+  assert.equal(docEl.getAttribute("data-t3-zen-left"), "closed");
+  assert.equal(docEl.getAttribute("data-t3-zen-right"), "closed");
+  assert.equal(body.children.some((c) => c.className.includes("t3-zen-dock-launcher")), false, "Bottom-left dock buttons must not be mounted");
+
+  // Verify whisper telemetry reads aria-label from __T3RollNum and NEVER leaks 0123456789 / 789%
+  win.__t3ZenController.syncWhisper();
+  const whisperWrap = body.children.find((c) => c.className === "t3-zen-whisper-wrap");
+  const whisperBtn = whisperWrap.children[0];
+  assert.equal(whisperWrap.style.right, "170px", "Whisper bar must position 10px left of native titlebar controls");
+  assert.equal(whisperBtn.textContent, "上下文 44% · 29 tok/s · Gemini 95%", "Whisper bar must display exact rolling values without odometer digit leak");
+  assert.ok(!whisperBtn.textContent.includes("0123456789"), "Must never leak odometer drum digits");
+
+  // Right / Left mutual exclusion + Escape dismiss + Cmd+B toggle
+  win.__t3ZenController.setRight(true);
+  assert.equal(docEl.getAttribute("data-t3-zen-right"), "open");
+  for (const fn of docListeners.get("keydown") || []) fn({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+  assert.equal(docEl.getAttribute("data-t3-zen-right"), "closed", "Escape must close open right drawer");
+
+  for (const fn of docListeners.get("keydown") || []) fn({ key: "b", metaKey: true, shiftKey: false, altKey: false, preventDefault() {}, stopPropagation() {} });
+  assert.equal(docEl.getAttribute("data-t3-zen-left"), "open", "Cmd+B must open left floating Glass drawer");
+
+  // Toggle Classic mode and verify persistence + clean dispose
+  win.__t3ZenController.setZen(false);
+  assert.equal(docEl.getAttribute("data-t3-zen"), "off");
+  assert.equal(storage.get("t3-glass-zen-mode"), "off");
+  win.__t3ZenController.dispose();
+  assert.equal(docEl.getAttribute("data-t3-zen"), null);
+});
+
+test("patchRouterViewTransitionBundle enables Apple GPU View Transitions for all pathname route switches without idle backdrop roots", () => {
+  const sample = 'function Cye(e){return z6({routeTree:Sye,history:loe(e),context:{},defaultPreload:`intent`})}';
+  const patched = patchRouterViewTransitionBundle(sample);
+  assert.ok(patched.includes('defaultViewTransition:{types:function(e)'), "must inject defaultViewTransition into TanStack Router");
+  assert.ok(patched.includes('["t3-apple-route"]'), "must emit t3-apple-route view transition type");
+  assert.equal(patchRouterViewTransitionBundle(patched), patched, "patchRouterViewTransitionBundle must be idempotent");
+
+  // Execute injected types(info) predicate to verify empty<->thread<->usage switching vs same-path suppression
+  let capturedCfg = null;
+  const ctx = {
+    Sye: {},
+    loe: () => ({}),
+    z6: (cfg) => { capturedCfg = cfg; return cfg; },
+    document: { hidden: false },
+    window: { matchMedia: () => ({ matches: false }) },
+  };
+  vm.runInNewContext(`${patched}\nCye();`, ctx);
+  assert.ok(capturedCfg && typeof capturedCfg.defaultViewTransition?.types === "function");
+  assert.equal(capturedCfg.defaultViewTransition.types({ pathChanged: false }), false, "same-path search/hash updates must NOT flash");
+  assert.deepEqual(Array.from(capturedCfg.defaultViewTransition.types({ pathChanged: true })), ["t3-apple-route"], "cross-route switches (empty<->thread<->usage) must use Apple view transition");
+  ctx.document.hidden = true;
+  assert.equal(capturedCfg.defaultViewTransition.types({ pathChanged: true }), false, "hidden document must skip view transition");
+
+  const css = buildInjectedAssets("zh").cssText;
+  assert.ok(css.includes('html:active-view-transition-type(t3-apple-route) [data-slot="sidebar-inset"]'), "view-transition-name must only activate during transition type (zero resting backdrop root)");
+  assert.ok(css.includes("pointer-events: none !important;"), "view transition overlay must stay click-through for rapid interruptible switching");
 });

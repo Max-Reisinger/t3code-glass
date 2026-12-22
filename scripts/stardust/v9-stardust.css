@@ -1788,13 +1788,15 @@ button.t3-tel-btn-danger:hover {
   -webkit-backdrop-filter: blur(2.5px) saturate(200%) !important;
 }
 
-/* Soften the idle prism and restore the highlight on focus. */
-[data-slot="composer-host"]::before,
+/* Keep ::before optical lens layer locked at opacity:1 (animating opacity on SVG+backdrop-filter flickers in Chromium) */
+[data-slot="composer-host"]::before {
+  opacity: 1 !important;
+  transition: none !important;
+}
 [data-slot="composer-host"]::after {
-  opacity: 0.7;
+  opacity: 0.82;
   transition: opacity 180ms ease;
 }
-[data-slot="composer-host"]:focus-within::before,
 [data-slot="composer-host"]:focus-within::after {
   opacity: 1;
 }
@@ -1856,43 +1858,10 @@ button.t3-tel-btn-danger:hover {
   display: none !important;
 }
 
-/* Harmonized Telemetry Footer Strip Inside Sculpted Dock (Optical Faded Hairline + Aligned Edges) */
-[data-slot="composer-host"] [data-slot="composer-telemetry-strip"] {
-  position: relative;
-  z-index: 2;
-  padding: 5px 14px 7px !important;
-  border-top: 0 !important;
-  background: rgba(255, 255, 255, 0.14);
-}
-[data-slot="composer-host"] [data-slot="composer-telemetry-strip"]::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 14px;
-  right: 14px;
-  height: 1px;
-  pointer-events: none;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(15, 23, 42, 0.08) 10%,
-    rgba(15, 23, 42, 0.08) 90%,
-    transparent 100%
-  );
-}
-.dark [data-slot="composer-host"] [data-slot="composer-telemetry-strip"],
-[data-theme="dark"] [data-slot="composer-host"] [data-slot="composer-telemetry-strip"] {
-  background: rgba(255, 255, 255, 0.016);
-}
-.dark [data-slot="composer-host"] [data-slot="composer-telemetry-strip"]::before,
-[data-theme="dark"] [data-slot="composer-host"] [data-slot="composer-telemetry-strip"]::before {
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(255, 255, 255, 0.10) 10%,
-    rgba(255, 255, 255, 0.10) 90%,
-    transparent 100%
-  );
+/* Hide bottom composer telemetry strip (context & quota are already shown in top Whisper Bar / right drawer) */
+[data-slot="composer-host"] [data-slot="composer-telemetry-strip"],
+[data-slot="composer-telemetry-strip"] {
+  display: none !important;
 }
 
 /* Option D Tactile Convex Liquid Glass Micro-Buttons (Attach / Voice / Circular Icon Controls) */
@@ -3805,4 +3774,547 @@ canvas.t3-liquid-silk-canvas {
   z-index: 1;
   opacity: 0;
   transition: opacity 320ms ease;
+}
+
+/* ==========================================================================================
+   SCHEME G — ZEN FLUID RIBBON (禅意悬浮底舱 · Zero-Chrome Warm Pearl & Velvet Atmosphere)
+   - Scoped strictly to html[data-t3-zen="on"] (default active, 1-click toggleable to Classic)
+   - Light: Sunlit Pearl Morning-Mist (#fcfbf8 -> #f4f2ec + warm amber & mist-blue wash)
+   - Dark:  Quiet Warm Velvet (#111114 -> #0b0b0e + dusk-amber & sapphire starlight wash)
+   - Left & Right panels float as zero-reflow GPU Liquid Glass overlay drawers on demand
+   - All-in-one Floating Liquid Glass Bottom Dock + Fan-Up Thread Ribbon + Top Whisper Bar
+   ========================================================================================== */
+
+/* 1. Living Full-Window Borderless Zen Canvas (Light & Dark Adaptive) */
+html[data-t3-zen="on"] [data-slot="sidebar-wrapper"] {
+  background:
+    radial-gradient(640px 360px at 84% 12%, rgba(253, 186, 116, 0.21), transparent 68%),
+    radial-gradient(660px 380px at 14% 86%, rgba(147, 197, 253, 0.21), transparent 68%),
+    linear-gradient(180deg, #fcfbf8 0%, #f4f2ec 100%) !important;
+}
+html[data-t3-zen="on"].dark [data-slot="sidebar-wrapper"],
+html[data-t3-zen="on"][data-theme="dark"] [data-slot="sidebar-wrapper"] {
+  background:
+    radial-gradient(640px 360px at 84% 12%, rgba(245, 158, 11, 0.105), transparent 68%),
+    radial-gradient(660px 380px at 15% 86%, rgba(99, 102, 241, 0.115), transparent 68%),
+    linear-gradient(180deg, #111114 0%, #0b0b0e 100%) !important;
+}
+
+/* Make intermediate workspace containers seamless & borderless so the living canvas shines through */
+html[data-t3-zen="on"] [data-slot="sidebar-inset"],
+html[data-t3-zen="on"] [data-chat-column],
+html[data-t3-zen="on"] [data-chat-canvas],
+html[data-t3-zen="on"] [data-chat-canvas] .messages-timeline-scroll,
+html[data-t3-zen="on"] [data-chat-header] {
+  background: transparent !important;
+  background-color: transparent !important;
+}
+html[data-t3-zen="on"] [data-chat-header] {
+  border-bottom: 0 !important;
+  box-shadow: none !important;
+}
+
+/* Generous editorial reading column + macOS traffic-light safe area */
+html[data-t3-zen="on"]:not([data-chat-width="wide"]):not([data-chat-width="full"]) [data-chat-canvas] {
+  --chat-content-max-width: clamp(720px, 50rem, 800px);
+}
+html[data-t3-zen="on"] [data-chat-canvas]:not([data-preview-overlaps-chat]) :is(.chat-composer-lane, .messages-timeline-scroll) {
+  padding-inline-end: 0 !important;
+}
+html[data-t3-zen="on"] [data-chat-header] {
+  padding-left: calc(var(--workspace-titlebar-content-left, 88px) + 4px) !important;
+}
+html[data-t3-zen="on"] [data-chat-column] [data-timeline-root] {
+  contain: layout style;
+}
+
+/* Soft Warm Translucent Editorial User Bubbles & Hairline Surfaces */
+html[data-t3-zen="on"] [data-user-message-bubble] {
+  background: rgba(255, 255, 255, 0.76) !important;
+  border: 1px solid rgba(255, 255, 255, 0.94) !important;
+  box-shadow:
+    0 6px 20px -10px rgba(28, 25, 23, 0.12),
+    inset 0 1px 0 #ffffff !important;
+  color: #1c1917;
+}
+html[data-t3-zen="on"].dark [data-user-message-bubble],
+html[data-t3-zen="on"][data-theme="dark"] [data-user-message-bubble] {
+  background: rgba(255, 255, 255, 0.072) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow:
+    0 10px 26px -12px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+  color: #f3f1ec;
+}
+
+/* 2. Zero-Reflow Floating Left Liquid Glass Sidebar Overlay (X / iOS 26 Pure Crystal Lens) */
+html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-gap"] {
+  width: 0 !important;
+  min-width: 0 !important;
+  max-width: 0 !important;
+}
+html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"] {
+  position: fixed !important;
+  top: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  right: auto !important;
+  width: min(304px, 84vw) !important;
+  padding: 10px 10px 12px 10px !important;
+  z-index: 62 !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+  transition:
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0ms linear 260ms !important;
+  will-change: auto;
+}
+html[data-t3-zen="on"][data-sidebar-drag-state] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"] {
+  transition: none !important;
+}
+html[data-t3-zen="on"]:not([data-t3-zen-left="open"]) [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"] {
+  transform: translate3d(calc(-100% - 28px), 0, 0) !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+html[data-t3-zen="on"][data-t3-zen-left="open"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"] {
+  transform: translate3d(0, 0, 0) !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transition:
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0ms linear 0ms !important;
+}
+/* Host MUST stay backdrop-filter:none + isolation:auto so ::before SVG lens refracts live background without flicker */
+html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"] {
+  border-radius: 22px !important;
+  isolation: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.62) 0%,
+    rgba(255, 255, 255, 0.48) 100%
+  ) !important;
+  box-shadow:
+    0 18px 44px -12px rgba(15, 23, 42, 0.14),
+    0 2px 8px -2px rgba(15, 23, 42, 0.05),
+    0 0 0 0.75px rgba(15, 23, 42, 0.08),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.70) !important;
+}
+html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"]::before {
+  filter: url(#t3-lg-left-light) !important;
+  backdrop-filter: blur(2.2px) saturate(190%) brightness(1.06) !important;
+  -webkit-backdrop-filter: blur(2.2px) saturate(190%) brightness(1.06) !important;
+}
+html[data-t3-zen="on"].dark [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"],
+html[data-t3-zen="on"][data-theme="dark"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"] {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 26, 34, 0.56) 0%,
+    rgba(14, 16, 22, 0.64) 100%
+  ) !important;
+  box-shadow:
+    0 22px 52px -12px rgba(0, 0, 0, 0.58),
+    0 0 0 0.75px rgba(255, 255, 255, 0.12),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06) !important;
+}
+html[data-t3-zen="on"].dark [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"]::before,
+html[data-t3-zen="on"][data-theme="dark"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"]::before {
+  filter: url(#t3-lg-left-dark) !important;
+  backdrop-filter: blur(2.5px) saturate(195%) brightness(1.08) !important;
+  -webkit-backdrop-filter: blur(2.5px) saturate(195%) brightness(1.08) !important;
+}
+
+/* 3. Zero-Reflow Floating Right Liquid Glass Details & 20-Cell LED Quota Overlay (X / iOS 26 Crystal Lens) */
+html[data-t3-zen="on"] [data-thread-details-panel="inline"] {
+  position: fixed !important;
+  top: 52px !important;
+  right: 14px !important;
+  bottom: 18px !important;
+  width: min(300px, 84vw) !important;
+  max-height: calc(100vh - 70px) !important;
+  z-index: 60 !important;
+  transition:
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0ms linear 260ms !important;
+  will-change: auto;
+}
+html[data-t3-zen="on"]:not([data-t3-zen-right="open"]) [data-thread-details-panel="inline"] {
+  transform: translate3d(calc(100% + 28px), 0, 0) !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+html[data-t3-zen="on"][data-t3-zen-right="open"] [data-thread-details-panel="inline"] {
+  transform: translate3d(0, 0, 0) !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+  transition:
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    visibility 0ms linear 0ms !important;
+}
+html[data-t3-zen="on"] [data-thread-details-panel="inline"] [data-thread-details-card] {
+  border-radius: 22px !important;
+  isolation: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.58) 0%,
+    rgba(255, 255, 255, 0.44) 100%
+  ) !important;
+  box-shadow:
+    0 18px 44px -12px rgba(15, 23, 42, 0.13),
+    0 2px 8px -2px rgba(15, 23, 42, 0.05),
+    0 0 0 0.75px rgba(15, 23, 42, 0.08),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.68) !important;
+}
+html[data-t3-zen="on"] [data-thread-details-panel="inline"] [data-thread-details-card]::before {
+  filter: url(#t3-lg-sidebar-light) !important;
+  backdrop-filter: blur(2px) saturate(190%) brightness(1.06) !important;
+  -webkit-backdrop-filter: blur(2px) saturate(190%) brightness(1.06) !important;
+}
+html[data-t3-zen="on"].dark [data-thread-details-panel="inline"] [data-thread-details-card],
+html[data-t3-zen="on"][data-theme="dark"] [data-thread-details-panel="inline"] [data-thread-details-card] {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 26, 34, 0.54) 0%,
+    rgba(14, 16, 22, 0.62) 100%
+  ) !important;
+  box-shadow:
+    0 22px 52px -12px rgba(0, 0, 0, 0.56),
+    0 0 0 0.75px rgba(255, 255, 255, 0.12),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06) !important;
+}
+html[data-t3-zen="on"].dark [data-thread-details-panel="inline"] [data-thread-details-card]::before,
+html[data-t3-zen="on"][data-theme="dark"] [data-thread-details-panel="inline"] [data-thread-details-card]::before {
+  filter: url(#t3-lg-sidebar-dark) !important;
+  backdrop-filter: blur(2.5px) saturate(195%) brightness(1.08) !important;
+  -webkit-backdrop-filter: blur(2.5px) saturate(195%) brightness(1.08) !important;
+}
+
+/* 4. Sculpted Floating Liquid Glass Bottom Composer Dock (X / iOS 26 Pure Crystal Lens) */
+html[data-t3-zen="on"] [data-slot="composer-host"] {
+  border-radius: 26px !important;
+  isolation: auto !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.54) 0%,
+    rgba(255, 255, 255, 0.40) 100%
+  ) !important;
+  box-shadow:
+    0 16px 40px -12px rgba(15, 23, 42, 0.12),
+    0 2px 8px -2px rgba(15, 23, 42, 0.05),
+    0 0 0 0.75px rgba(15, 23, 42, 0.085),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.72) !important;
+}
+html[data-t3-zen="on"] [data-slot="composer-host"]::before {
+  filter: url(#t3-lg-composer-light) !important;
+  backdrop-filter: blur(1.8px) saturate(195%) brightness(1.06) !important;
+  -webkit-backdrop-filter: blur(1.8px) saturate(195%) brightness(1.06) !important;
+  opacity: 1 !important;
+  transition: none !important;
+}
+html[data-t3-zen="on"].dark [data-slot="composer-host"],
+html[data-t3-zen="on"][data-theme="dark"] [data-slot="composer-host"] {
+  background: linear-gradient(
+    180deg,
+    rgba(24, 26, 34, 0.54) 0%,
+    rgba(14, 16, 22, 0.62) 100%
+  ) !important;
+  box-shadow:
+    0 20px 48px -12px rgba(0, 0, 0, 0.56),
+    0 0 0 0.75px rgba(255, 255, 255, 0.12),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.06) !important;
+}
+html[data-t3-zen="on"].dark [data-slot="composer-host"]::before,
+html[data-t3-zen="on"][data-theme="dark"] [data-slot="composer-host"]::before {
+  filter: url(#t3-lg-composer-dark) !important;
+  backdrop-filter: blur(2.2px) saturate(200%) brightness(1.08) !important;
+  -webkit-backdrop-filter: blur(2.2px) saturate(200%) brightness(1.08) !important;
+  opacity: 1 !important;
+  transition: none !important;
+}
+
+/* Hide redundant native Thread Details toggle button (图三) when Zen Whisper Bar replaces it */
+html[data-t3-zen="on"] [data-thread-panel-toggle] {
+  display: none !important;
+}
+
+/* 5. Transparent Click-Outside Scrim (zero murky grey curtain), Left Pull Handle & Top Whisper Bar */
+.t3-zen-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 54;
+  background: transparent;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: visibility 0ms linear 220ms;
+}
+.dark .t3-zen-scrim,
+[data-theme="dark"] .t3-zen-scrim {
+  background: transparent;
+}
+html[data-t3-zen="on"][data-t3-zen-left="open"] .t3-zen-scrim,
+html[data-t3-zen="on"][data-t3-zen-right="open"] .t3-zen-scrim {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 220ms ease, visibility 0ms linear 0ms;
+}
+
+/* Whisper-thin Left-Edge Handle (always reachable to slide out full project sidebar) */
+.t3-zen-edge-handle {
+  position: fixed;
+  left: 6px;
+  top: 50%;
+  transform: translate3d(0, -50%, 0);
+  width: 14px;
+  height: 58px;
+  z-index: 48;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  -webkit-app-region: no-drag;
+}
+.t3-zen-edge-handle::before {
+  content: "";
+  width: 4px;
+  height: 40px;
+  border-radius: 999px;
+  background: rgba(28, 25, 23, 0.22);
+  transition: height 180ms cubic-bezier(0.16, 1, 0.3, 1), background 160ms ease, width 160ms ease;
+}
+.dark .t3-zen-edge-handle::before,
+[data-theme="dark"] .t3-zen-edge-handle::before {
+  background: rgba(255, 255, 255, 0.24);
+}
+.t3-zen-edge-handle:hover::before {
+  width: 5px;
+  height: 52px;
+  background: rgba(28, 25, 23, 0.50);
+}
+.dark .t3-zen-edge-handle:hover::before,
+[data-theme="dark"] .t3-zen-edge-handle:hover::before {
+  background: rgba(255, 255, 255, 0.56);
+}
+html[data-t3-zen="on"]:not([data-t3-zen-left="open"]) .t3-zen-edge-handle {
+  display: flex;
+}
+
+/* Top Whisper Telemetry Bar (floats cleanly beside native titlebar controls) */
+.t3-zen-whisper-wrap {
+  position: fixed;
+  top: 10px;
+  right: 124px;
+  z-index: 49;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  -webkit-app-region: no-drag;
+  pointer-events: auto;
+}
+html:not([data-t3-zen="on"]) .t3-zen-whisper-wrap .t3-zen-whisper-btn {
+  display: none;
+}
+.t3-zen-whisper-btn,
+.t3-zen-mode-pill {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  color: #57534e;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow:
+    0 6px 18px -8px rgba(28, 25, 23, 0.14),
+    inset 0 1px 0 #ffffff;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+.t3-zen-whisper-btn:hover,
+.t3-zen-mode-pill:hover {
+  background: rgba(255, 255, 255, 0.92);
+  color: #1c1917;
+  transform: translateY(-0.5px);
+}
+.t3-zen-whisper-btn:active,
+.t3-zen-mode-pill:active {
+  transform: scale(0.97);
+}
+.t3-zen-whisper-btn[aria-expanded="true"] {
+  background: #1c1917;
+  color: #fafaf9;
+  border-color: transparent;
+  box-shadow: 0 10px 24px -8px rgba(28, 25, 23, 0.35);
+}
+.t3-zen-whisper-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: #10b981;
+  box-shadow: 0 0 8px rgba(16, 185, 129, 0.55);
+  flex: none;
+}
+.t3-zen-whisper-quota {
+  color: #059669;
+  font-weight: 660;
+}
+.t3-zen-whisper-btn[aria-expanded="true"] .t3-zen-whisper-quota {
+  color: #34d399;
+}
+.dark .t3-zen-whisper-btn,
+.dark .t3-zen-mode-pill,
+[data-theme="dark"] .t3-zen-whisper-btn,
+[data-theme="dark"] .t3-zen-mode-pill {
+  background: rgba(24, 24, 30, 0.72);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #a8a29e;
+  box-shadow:
+    0 10px 24px -10px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.dark .t3-zen-whisper-btn:hover,
+.dark .t3-zen-mode-pill:hover,
+[data-theme="dark"] .t3-zen-whisper-btn:hover,
+[data-theme="dark"] .t3-zen-mode-pill:hover {
+  background: rgba(34, 34, 42, 0.90);
+  color: #f3f1ec;
+}
+.dark .t3-zen-whisper-btn[aria-expanded="true"],
+[data-theme="dark"] .t3-zen-whisper-btn[aria-expanded="true"] {
+  background: #f3f1ec;
+  color: #111114;
+}
+.dark .t3-zen-whisper-quota,
+[data-theme="dark"] .t3-zen-whisper-quota {
+  color: #34d399;
+}
+.dark .t3-zen-whisper-btn[aria-expanded="true"] .t3-zen-whisper-quota,
+[data-theme="dark"] .t3-zen-whisper-btn[aria-expanded="true"] .t3-zen-whisper-quota {
+  color: #047857;
+}
+
+/* 6. Apple-Grade GPU Compositor Page & Thread View Transitions (120Hz Cross-Dissolve + Silk Glide)
+      - Scoped ONLY to html:active-view-transition-type(t3-apple-route) so ZERO permanent stacking
+        context or Chromium backdrop root is created at rest.
+      - Outer window chrome, traffic lights, sidebars, and whisper pill stay rock-solid motionless.
+      - pointer-events: none on ::view-transition guarantees instant, interruptible rapid switching. */
+html:active-view-transition-type(t3-apple-route) [data-slot="sidebar-inset"] {
+  view-transition-name: t3-stage;
+}
+html:active-view-transition-type(t3-apple-route)::view-transition,
+html:active-view-transition-type(t3-apple-route)::view-transition-group(*),
+html:active-view-transition-type(t3-apple-route)::view-transition-image-pair(*),
+html:active-view-transition-type(t3-apple-route)::view-transition-old(*),
+html:active-view-transition-type(t3-apple-route)::view-transition-new(*) {
+  pointer-events: none !important;
+}
+html:active-view-transition-type(t3-apple-route)::view-transition-old(root),
+html:active-view-transition-type(t3-apple-route)::view-transition-new(root) {
+  animation: none !important;
+}
+html:active-view-transition-type(t3-apple-route)::view-transition-group(t3-stage) {
+  animation-duration: 260ms;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  overflow: clip;
+}
+html:active-view-transition-type(t3-apple-route)::view-transition-image-pair(t3-stage) {
+  isolation: isolate;
+}
+@keyframes t3-apple-page-out {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0) scale(0.994);
+  }
+}
+@keyframes t3-apple-page-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.996);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+html:active-view-transition-type(t3-apple-route)::view-transition-old(t3-stage) {
+  mix-blend-mode: normal;
+  animation: t3-apple-page-out 160ms cubic-bezier(0.32, 0, 0.67, 0) both;
+}
+html:active-view-transition-type(t3-apple-route)::view-transition-new(t3-stage) {
+  mix-blend-mode: normal;
+  animation: t3-apple-page-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Fallback 240ms GPU Route Reveal when View Transition Types are unavailable */
+@keyframes t3-zen-thread-glide {
+  from {
+    opacity: 0.32;
+    transform: translate3d(0, 12px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+html[data-t3-zen="on"] [data-t3-thread-enter="true"] {
+  animation: t3-zen-thread-glide 240ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:active-view-transition-type(t3-apple-route)::view-transition-group(t3-stage),
+  html:active-view-transition-type(t3-apple-route)::view-transition-old(t3-stage),
+  html:active-view-transition-type(t3-apple-route)::view-transition-new(t3-stage) {
+    animation: none !important;
+  }
+  html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"],
+  html[data-t3-zen="on"] [data-thread-details-panel="inline"],
+  .t3-zen-scrim,
+  .t3-zen-whisper-btn,
+  .t3-zen-mode-pill,
+  .t3-zen-edge-handle::before {
+    transition: none !important;
+  }
+  html[data-t3-zen="on"] [data-t3-thread-enter="true"] {
+    animation: none !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-inner"]::before,
+  html[data-t3-zen="on"] [data-thread-details-panel="inline"] [data-thread-details-card]::before,
+  html[data-t3-zen="on"] [data-slot="composer-host"]::before,
+  .t3-zen-whisper-btn,
+  .t3-zen-mode-pill {
+    filter: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
 }

@@ -2287,12 +2287,15 @@ ${__STARDUST_V9_CSS}
         const mp = tgt.closest("[data-model-picker-content]");
         const pop = mp ? mp.closest('[data-slot="popover-popup"]') : null;
         if (pop) applySpecularVars(pop, now);
-        const sideCard = tgt.closest("[data-thread-details-card]");
-        if (sideCard) applySpecularVars(sideCard, now);
-        const compHost = tgt.closest('[data-slot="composer-host"]');
-        if (compHost) applySpecularVars(compHost, now);
-        const leftBar = tgt.closest('[data-slot="sidebar-inner"]');
-        if (leftBar) applySpecularVars(leftBar, now);
+        const zenActive = Boolean(doc.documentElement && doc.documentElement.getAttribute("data-t3-zen") === "on");
+        if (!zenActive) {
+          const sideCard = tgt.closest("[data-thread-details-card]");
+          if (sideCard) applySpecularVars(sideCard, now);
+          const compHost = tgt.closest('[data-slot="composer-host"]');
+          if (compHost) applySpecularVars(compHost, now);
+          const leftBar = tgt.closest('[data-slot="sidebar-inner"]');
+          if (leftBar) applySpecularVars(leftBar, now);
+        }
         const pill = tgt.closest('[data-chat-provider-model-picker="true"], [data-composer-model-trigger]');
         if (pill) {
           const pr = getCachedRect(pill, now);
@@ -2793,10 +2796,10 @@ ${__STARDUST_V9_CSS}
         triggerSendPulse(host);
       }, { passive: true });
 
-      // 3. Cross-Thread & Page Route 240ms Micro-Reveal (inner non-glass content ONLY, zero idle)
+      // 3. Cross-Thread & Page Route 240ms Micro-Reveal (pathname changes ONLY — prevents replaceState mid-session flicker)
       const getRouteSig = () => {
         if (!win.location) return "";
-        return (win.location.pathname || "") + "|" + (win.location.search || "") + "|" + (win.location.hash || "");
+        return (win.location.pathname || "") + "|" + (win.location.hash || "");
       };
       let lastRouteSig = getRouteSig();
       let threadEnterTimer = 0;
@@ -2809,14 +2812,18 @@ ${__STARDUST_V9_CSS}
         }
       };
       disposers.push(clearReveal);
+      const hasNativeViewTransitions = () =>
+        typeof doc.startViewTransition === "function" &&
+        Boolean(win.CSS && typeof win.CSS.supports === "function" && win.CSS.supports("selector(:active-view-transition-type(a))"));
       const pickRevealTarget = () => {
         const tl =
           doc.querySelector("[data-chat-column] [data-timeline-root]") ||
-          doc.querySelector("[data-timeline-root]");
+          doc.querySelector("[data-timeline-root]") ||
+          doc.querySelector("[data-chat-canvas] .messages-timeline-scroll");
         if (tl && !tl.querySelector('[data-slot="composer-host"], [data-thread-details-card]')) return tl;
         const inset = doc.querySelector('[data-slot="sidebar-inset"]');
         if (!inset) return null;
-        const main = inset.querySelector("main") || inset.querySelector('[data-slot="scroll-area-viewport"] > div');
+        const main = inset.querySelector("main") || inset.querySelector('[data-slot="scroll-area-viewport"] > div') || inset.firstElementChild;
         if (main && !main.querySelector('[data-slot="composer-host"], [data-thread-details-card]')) return main;
         return null;
       };
@@ -2824,7 +2831,7 @@ ${__STARDUST_V9_CSS}
         const curSig = getRouteSig();
         if (!curSig || curSig === lastRouteSig) return;
         lastRouteSig = curSig;
-        if (reducedMotion()) return;
+        if (reducedMotion() || hasNativeViewTransitions()) return;
         const applyReveal = () => {
           const target = pickRevealTarget();
           if (!target) return;
@@ -2852,6 +2859,10 @@ ${__STARDUST_V9_CSS}
         };
         win.history._t3MotionHooked = true;
       }
+      on(win, "popstate", () => {
+        checkThreadSwitchReveal();
+        win.setTimeout(scanSegmentedGroups, 120);
+      });
       on(win, "hashchange", () => {
         checkThreadSwitchReveal();
         win.setTimeout(scanSegmentedGroups, 120);
@@ -3265,6 +3276,300 @@ ${__STARDUST_V9_CSS}
     };
   }
 
+  function initZenFluidRibbon() {
+    if (typeof window === "undefined" || typeof document === "undefined") return () => {};
+    const win = window;
+    const doc = document;
+    const docEl = doc.documentElement;
+    if (!docEl || !doc.body) return () => {};
+    if (win.__t3ZenController && typeof win.__t3ZenController.dispose === "function") {
+      try { win.__t3ZenController.dispose(); } catch {}
+    }
+
+    const ZEN_KEY = "t3-glass-zen-mode";
+    const disposers = [];
+    const on = (target, type, fn, opts) => {
+      if (!target || typeof target.addEventListener !== "function") return;
+      target.addEventListener(type, fn, opts);
+      disposers.push(() => {
+        try { target.removeEventListener(type, fn, opts); } catch {}
+      });
+    };
+
+    const readZenPref = () => {
+      try {
+        const raw = win.localStorage && win.localStorage.getItem(ZEN_KEY);
+        return raw === "off" ? false : true;
+      } catch {
+        return true;
+      }
+    };
+    const saveZenPref = (enabled) => {
+      try {
+        if (win.localStorage) win.localStorage.setItem(ZEN_KEY, enabled ? "on" : "off");
+      } catch {}
+    };
+
+    let zenOn = readZenPref();
+    let leftOpen = false;
+    let rightOpen = false;
+
+    const mk = (tag, cls) => {
+      const el = doc.createElement(tag);
+      if (cls) el.className = cls;
+      el.setAttribute("data-quota-ui-managed", "true");
+      return el;
+    };
+
+    const scrim = mk("div", "t3-zen-scrim");
+    scrim.setAttribute("aria-hidden", "true");
+
+    const edgeHandle = mk("button", "t3-zen-edge-handle");
+    edgeHandle.type = "button";
+    edgeHandle.setAttribute("aria-label", "展开侧边会话栏");
+    edgeHandle.title = "展开项目与会话 (⌘B)";
+
+    const whisperWrap = mk("div", "t3-zen-whisper-wrap");
+    const whisperBtn = mk("button", "t3-zen-whisper-btn");
+    whisperBtn.type = "button";
+    whisperBtn.setAttribute("aria-expanded", "false");
+    whisperBtn.title = "展开右侧详情与 20 格额度矩阵";
+    const whisperDot = mk("span", "t3-zen-whisper-dot");
+    const whisperText = mk("span", "t3-zen-whisper-text");
+    whisperText.textContent = "详情 · 额度";
+    whisperBtn.appendChild(whisperDot);
+    whisperBtn.appendChild(whisperText);
+
+    const modePill = mk("button", "t3-zen-mode-pill");
+    modePill.type = "button";
+    modePill.title = "在禅意无界模式与经典三栏间切换";
+
+    whisperWrap.appendChild(whisperBtn);
+    whisperWrap.appendChild(modePill);
+
+    doc.body.appendChild(scrim);
+    doc.body.appendChild(edgeHandle);
+    doc.body.appendChild(whisperWrap);
+
+    const isZh = () => {
+      try {
+        return !(globalThis.__t3QuotaUi && typeof globalThis.__t3QuotaUi.isZh === "function" && !globalThis.__t3QuotaUi.isZh());
+      } catch {
+        return true;
+      }
+    };
+
+    // Read visible semantic text while reading .t3-roll-num[aria-label] and skipping aria-hidden odometer drums
+    const readVisibleText = (node) => {
+      if (!node) return "";
+      if (node.nodeType === 3) return node.nodeValue || node.textContent || "";
+      if (node.getAttribute && node.getAttribute("aria-hidden") === "true") return "";
+      const cls = typeof node.className === "string" ? node.className : "";
+      if (cls.includes("t3-roll-num")) {
+        const al = node.getAttribute ? node.getAttribute("aria-label") : null;
+        return al ? " " + al + " " : "";
+      }
+      const kids = node.childNodes || node.children || [];
+      if (!kids || kids.length === 0) return node.textContent || "";
+      let out = "";
+      for (let i = 0; i < kids.length; i += 1) {
+        out += readVisibleText(kids[i]);
+      }
+      return out;
+    };
+
+    const syncAttrs = () => {
+      docEl.setAttribute("data-t3-zen", zenOn ? "on" : "off");
+      docEl.setAttribute("data-t3-zen-left", zenOn && leftOpen ? "open" : "closed");
+      docEl.setAttribute("data-t3-zen-right", zenOn && rightOpen ? "open" : "closed");
+      whisperBtn.setAttribute("aria-expanded", zenOn && rightOpen ? "true" : "false");
+      const zh = isZh();
+      modePill.textContent = zenOn ? (zh ? "禅意" : "Zen") : (zh ? "三栏" : "Classic");
+    };
+
+    const setLeft = (next) => {
+      leftOpen = Boolean(next);
+      if (leftOpen) rightOpen = false;
+      syncAttrs();
+    };
+    const setRight = (next) => {
+      const want = Boolean(next);
+      if (want && !doc.querySelector('[data-thread-details-panel="inline"]')) {
+        const nativeBtn =
+          doc.querySelector("[data-thread-panel-toggle] button") ||
+          doc.querySelector('[data-workspace-titlebar-controls] button[aria-label*="detail" i]') ||
+          doc.querySelector('[data-workspace-titlebar-controls] button[aria-label*="详情"]');
+        if (nativeBtn && typeof nativeBtn.click === "function") {
+          nativeBtn.click();
+          return;
+        }
+      }
+      rightOpen = want;
+      if (rightOpen) leftOpen = false;
+      syncAttrs();
+    };
+
+    const setZen = (enabled) => {
+      zenOn = Boolean(enabled);
+      if (!zenOn) {
+        leftOpen = false;
+        rightOpen = false;
+      }
+      saveZenPref(zenOn);
+      syncAttrs();
+      syncWhisper();
+    };
+
+    const syncWhisperPosition = () => {
+      const ctrl = doc.querySelector("[data-workspace-titlebar-controls]");
+      if (!ctrl || !ctrl.getBoundingClientRect) {
+        whisperWrap.style.right = "18px";
+        return;
+      }
+      const r = ctrl.getBoundingClientRect();
+      if (r.width > 0 && win.innerWidth > 0) {
+        const offset = Math.max(18, Math.ceil(win.innerWidth - r.left + 10));
+        whisperWrap.style.right = offset + "px";
+      } else {
+        whisperWrap.style.right = "18px";
+      }
+    };
+
+    const syncWhisper = () => {
+      if (!zenOn) return;
+      syncWhisperPosition();
+      const hasChatSurface = Boolean(
+        doc.querySelector('[data-thread-details-panel="inline"]') ||
+        doc.querySelector("[data-chat-column]")
+      );
+      whisperBtn.style.display = hasChatSurface ? "" : "none";
+      if (!hasChatSurface) return;
+      const zh = isZh();
+      const parts = [];
+      let quotaText = "";
+
+      const strip = doc.querySelector('[data-slot="composer-telemetry-strip"]');
+      const details = doc.querySelector("[data-thread-details-card]");
+      const stripTxt = strip ? readVisibleText(strip).replace(/\\s+/g, " ").trim() : "";
+      const detailsTxt = details ? readVisibleText(details).replace(/\\s+/g, " ").trim() : "";
+
+      const ctxEl = details && details.querySelector ? details.querySelector(".t3-tel-ctx-card .t3-roll-num") : null;
+      const ctxLabel = ctxEl && ctxEl.getAttribute ? ctxEl.getAttribute("aria-label") : null;
+      const ctxMatch = ctxLabel && /^\\d{1,3}%$/.test(ctxLabel)
+        ? [ctxLabel, ctxLabel]
+        : (detailsTxt || stripTxt).match(/(?:上下文|Context)[^\\d%]*(\\d{1,3}%)/i) || stripTxt.match(/\\b(\\d{1,3}%)\\b/);
+      if (ctxMatch) {
+        const n = parseInt(ctxMatch[1], 10);
+        if (!Number.isNaN(n) && n >= 0 && n <= 100) {
+          parts.push((zh ? "上下文 " : "Ctx ") + n + "%");
+        }
+      }
+
+      const spdEl = details && details.querySelector ? details.querySelector(".t3-tel-speed-big .t3-roll-num") : null;
+      const spdLabel = spdEl && spdEl.getAttribute ? spdEl.getAttribute("aria-label") : null;
+      const spdMatch = spdLabel && /^\\d+(?:\\.\\d+)?$/.test(spdLabel)
+        ? [spdLabel, spdLabel]
+        : (detailsTxt || stripTxt).match(/(?:^|\\s)(\\d{1,4}(?:\\.\\d+)?)\\s*tok\\/s/i);
+      if (spdMatch) parts.push(spdMatch[1] + " tok/s");
+
+      const quotaMatch =
+        (stripTxt || detailsTxt).match(/(Gemini|Claude|Codex|Antigravity)[^%\\d]{0,18}(\\d{1,3}%)/i);
+      if (quotaMatch) {
+        const qn = parseInt(quotaMatch[2], 10);
+        if (!Number.isNaN(qn) && qn >= 0 && qn <= 100) {
+          quotaText = quotaMatch[1] + " " + qn + "%";
+        }
+      }
+
+      const head = parts.length > 0 ? parts.join(" · ") : (zh ? "详情" : "Details");
+      whisperText.textContent = "";
+      if (quotaText) {
+        whisperText.appendChild(doc.createTextNode(head + " · "));
+        const qSpan = mk("span", "t3-zen-whisper-quota");
+        qSpan.textContent = quotaText;
+        whisperText.appendChild(qSpan);
+      } else {
+        whisperText.textContent = head;
+      }
+    };
+
+    on(scrim, "click", () => {
+      setLeft(false);
+      setRight(false);
+    });
+    on(edgeHandle, "click", () => setLeft(!leftOpen));
+    on(whisperBtn, "click", () => setRight(!rightOpen));
+    on(modePill, "click", () => setZen(!zenOn));
+
+    on(doc, "click", (ev) => {
+      if (!zenOn || !ev.target || !ev.target.closest) return;
+      // Intercept native left sidebar toggle button to slide our Floating Glass Drawer
+      const sbCtrlBtn = ev.target.closest("[data-sidebar-control] button");
+      if (sbCtrlBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setLeft(!leftOpen);
+        return;
+      }
+      // Auto-tuck Left Glass Drawer immediately in sync with the Apple View Transition when selecting a thread
+      if (leftOpen && ev.target.closest('[data-slot="sidebar"][data-side="left"] [data-thread-item]')) {
+        setLeft(false);
+      }
+    }, true);
+
+    on(doc, "keydown", (ev) => {
+      if (!zenOn) return;
+      if (ev.key === "Escape" && (leftOpen || rightOpen)) {
+        setLeft(false);
+        setRight(false);
+        return;
+      }
+      if ((ev.metaKey || ev.ctrlKey) && !ev.shiftKey && !ev.altKey && (ev.key === "b" || ev.key === "B")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setLeft(!leftOpen);
+      }
+    }, true);
+
+    on(win, "resize", syncWhisperPosition, { passive: true });
+    on(win, "popstate", () => win.setTimeout(syncWhisper, 140));
+    on(win, "hashchange", () => win.setTimeout(syncWhisper, 140));
+    on(doc, "visibilitychange", () => { if (!doc.hidden) syncWhisper(); });
+
+    const syncTimer = win.setInterval(() => {
+      if (!doc.hidden && zenOn) syncWhisper();
+    }, 2500);
+    disposers.push(() => win.clearInterval(syncTimer));
+
+    syncAttrs();
+    win.setTimeout(syncWhisper, 240);
+
+    const dispose = () => {
+      for (let i = 0; i < disposers.length; i += 1) {
+        try { disposers[i](); } catch {}
+      }
+      for (const node of [scrim, edgeHandle, whisperWrap]) {
+        try { if (node && node.parentNode) node.parentNode.removeChild(node); } catch {}
+      }
+      docEl.removeAttribute("data-t3-zen");
+      docEl.removeAttribute("data-t3-zen-left");
+      docEl.removeAttribute("data-t3-zen-right");
+      if (win.__t3ZenController && win.__t3ZenController.dispose === dispose) {
+        delete win.__t3ZenController;
+      }
+    };
+
+    win.__t3ZenController = {
+      setZen,
+      toggleZen: () => setZen(!zenOn),
+      setLeft,
+      setRight,
+      syncWhisper,
+      dispose,
+    };
+    return dispose;
+  }
+
   let __t3RuntimeBooted = false;
   function bootQuotaUiRuntime() {
     if (__t3RuntimeBooted) return;
@@ -3273,6 +3578,7 @@ ${__STARDUST_V9_CSS}
     initLiquidGlass();
     initInsporaSidebarGlider();
     initMicroMotionSuite();
+    initZenFluidRibbon();
     const nativeMatches = () => {
       if (typeof window.__t3NativeSetLocale !== "function") return false;
       const docLang = (document.documentElement.lang || "").toLowerCase();
@@ -3407,7 +3713,7 @@ function patchUsageFormatBundle(src) {
   let out = src;
 
   const usdFmtMatch = out.match(
-    /([A-Za-z0-9_$]+)=new Intl\.NumberFormat\([`"']en-US[`"'],\{style:[`"']currency[`"'],currency:[`"']USD[`"'],minimumFractionDigits:2,maximumFractionDigits:2\}\)/,
+    /([A-Za-z0-9_$]+)(?:\?\?)?=new Intl\.NumberFormat\([`"']en-US[`"'],\{style:[`"']currency[`"'],currency:[`"']USD[`"'],minimumFractionDigits:2,maximumFractionDigits:2\}\)/,
   );
   if (!usdFmtMatch) return out;
   const usdFmtVar = usdFmtMatch[1];
@@ -4485,15 +4791,25 @@ export function patchChatTopbarBundle(src) {
   const providersMatchV11 = out.match(
     /usage:\{(?:activeModel:[^,]+,)?providerInstanceId:([A-Za-z0-9_$]+),(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:([A-Za-z0-9_$]+),sources:([^,}]+),contextWindow:([A-Za-z0-9_$]+)\}/,
   );
+  const providersMatchV17 = !providersMatchV11
+    ? out.match(
+        /usage:\{(?:activeModel:[^,]+,)?providerInstanceId:([A-Za-z0-9_$]+),(?:[A-Za-z0-9_$]+:[^,}]+,)*sources:([^,}]+),contextWindow:([A-Za-z0-9_$]+)\}/,
+      )
+    : null;
+  const v17ProvidersVar = providersMatchV17
+    ? (out.match(/\{providers:([A-Za-z0-9_$]+),driverKind:[A-Za-z0-9_$]+,instanceId:/)?.[1] ||
+       out.match(/providerStatuses:([A-Za-z0-9_$]+),lockedProvider:/)?.[1] ||
+       null)
+    : null;
   const reactMatch = out.match(
     /var [A-Za-z0-9_$]+=\(0,([A-Za-z0-9_$]+)\.memo\)\(function\([A-Za-z0-9_$]+\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),\{activeThreadEnvironmentId:/,
   );
 
-  if (!providersMatchV11 || !reactMatch) return out;
+  if ((!providersMatchV11 && (!providersMatchV17 || !v17ProvidersVar)) || !reactMatch) return out;
 
-  const providerInstanceIdVar = providersMatchV11[1];
-  const providersVar = providersMatchV11[2];
-  const contextWindowVar = providersMatchV11[4];
+  const providerInstanceIdVar = providersMatchV11 ? providersMatchV11[1] : providersMatchV17[1];
+  const providersVar = providersMatchV11 ? providersMatchV11[2] : v17ProvidersVar;
+  const contextWindowVar = providersMatchV11 ? providersMatchV11[4] : providersMatchV17[3];
   const reactNs = reactMatch[1];
 
   const jsxNsMatch = out.match(
@@ -4528,8 +4844,20 @@ export function patchChatTopbarBundle(src) {
     const selector = out.match(/function ([\w$]+)\(([\w$]+)\)\{return \2\.usageLimitsShowUsed\}/)?.[1];
     const settingsCall = selector && Array.from(out.matchAll(/=([\w$]+\(([\w$]+)\))(?=[,;])/g))
       .find(match => match[2] === selector)?.[1];
+    // v0.1.17+: ChatView strips usageLimits from providerStatuses and stores full quota snapshots in providersValueAtom(envId).
+    const liveAtomMatch = out.match(
+      /([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+)\(([A-Za-z0-9_$]+\.providersValueAtom)\(([A-Za-z0-9_$]+)\)\)\?\?([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)/,
+    );
+    const fallbackAtomVar = out.match(
+      /[A-Za-z0-9_$]+\([A-Za-z0-9_$]+!==null&&[A-Za-z0-9_$]+!==null\?[A-Za-z0-9_$]+:([A-Za-z0-9_$]+)\)/,
+    )?.[1];
+    const liveProvidersHookBody =
+      liveAtomMatch && fallbackAtomVar
+        ? `const __raw=${liveAtomMatch[2]}(envId?${liveAtomMatch[3]}(envId):${fallbackAtomVar});const __arr=${liveAtomMatch[1]}(__raw??${liveAtomMatch[5]},cwd??null);return Array.isArray(__arr)&&__arr.length>0?__arr:fallback`
+        : `return fallback`;
     const watchArcHelpers = `const __T3_DIGITS=["0","1","2","3","4","5","6","7","8","9"];
 function __t3UseShowUsed(){return ${settingsCall || "false"}}
+function __t3UseLiveProviders(envId,cwd,fallback){${liveProvidersHookBody}}
 function __t3QuotaFill(remaining,showUsed){return showUsed?100-remaining:remaining}
 function __t3QuotaDirection(zh,showUsed){return zh?(showUsed?"已用":"剩余"):(showUsed?"Used":"Left")}
 function __t3QuotaHint(g,zh,showUsed){
@@ -4544,8 +4872,8 @@ function __t3StabilizeQuotaProviders(list,nowMs){if(!Array.isArray(list))return[
 function __T3RollNum({value,suffix=""}){if(value==null||value==="")return null;const s=typeof value==="number"&&Number.isFinite(value)?String(Math.round(value)):String(value),len=s.length;return(0,${jsxNs}.jsxs)("span",{className:"t3-roll-num","aria-label":s+suffix,children:[Array.from(s).map((ch,i)=>{const d=ch.charCodeAt(0)-48;return d>=0&&d<=9?(0,${jsxNs}.jsx)("span",{className:"t3-roll-col","aria-hidden":!0,children:(0,${jsxNs}.jsx)("span",{className:"t3-roll-strip",style:{transform:"translateY(-"+d*10+"%)"},children:__T3_DIGITS.map(n=>(0,${jsxNs}.jsx)("span",{className:"t3-roll-dig",children:n},n))})},"d"+(len-1-i)):(0,${jsxNs}.jsx)("span",{className:"t3-roll-ch","aria-hidden":!0,children:ch},"c"+i)}),suffix?(0,${jsxNs}.jsx)("span",{className:"t3-roll-sfx","aria-hidden":!0,children:suffix}):null]})}
 function __T3WarnIcon({size=13}){return(0,${jsxNs}.jsxs)("svg",{width:size,height:size,viewBox:"0 0 24 24",fill:"none",stroke:"currentColor",strokeWidth:"1.85",strokeLinecap:"round",strokeLinejoin:"round","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("path",{d:"M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"}),(0,${jsxNs}.jsx)("line",{x1:"12",y1:"9",x2:"12",y2:"13"}),(0,${jsxNs}.jsx)("line",{x1:"12",y1:"17",x2:"12.01",y2:"17"})]})}
 function __T3WatchArc({remaining,tone,size=15}){const r=5.6,c=2*Math.PI*r,l=Math.max(0,Math.min(100,Number.isFinite(remaining)?remaining:0)),off=c*(1-l/100),ang=((l/100)*360-90)*(Math.PI/180),cx=8+r*Math.cos(ang),cy=8+r*Math.sin(ang);const stroke=tone==="danger"?"#ef4444":tone==="warn"?"#f59e0b":"#10b981";return(0,${jsxNs}.jsxs)("svg",{width:size,height:size,viewBox:"0 0 16 16",fill:"none","aria-hidden":!0,className:"shrink-0",children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:"currentColor",strokeWidth:"1.9",opacity:"0.16"}),l>0?(0,${jsxNs}.jsxs)(${jsxNs}.Fragment,{children:[(0,${jsxNs}.jsx)("circle",{cx:"8",cy:"8",r:r,stroke:stroke,strokeWidth:"1.9",strokeLinecap:"round",strokeDasharray:c,strokeDashoffset:off,transform:"rotate(-90 8 8)"}),(0,${jsxNs}.jsx)("circle",{cx:cx,cy:cy,r:"1.5",fill:"var(--background)",stroke:"var(--foreground)",strokeWidth:"0.95"})]}):null]})}
-function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking}){const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effProviders=__t3StabilizeQuotaProviders(live?live.providers:providers,now);const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const stableIdxMap=new Map();for(const p of allQuotaProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1;stableIdxMap.set(p,driverTotals[dk])}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const idx=stableIdxMap.get(p)||1,total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return isWorking?(0,${jsxNs}.jsx)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":"true",style:{display:"none"}}):null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":isWorking?"true":"false",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn t3-tel-working-pill",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:"TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const fill=__t3QuotaFill(g.remaining,showUsed);const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",title:displayTag+" · "+__t3QuotaHint(g,zh,showUsed),children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:fill,tone:g.tone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)(__T3WarnIcon,{size:12}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
-function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeModel,model,Fallback}=props;const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u==="function")u()}},[]);const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const stabProvs=__t3StabilizeQuotaProviders(providers,now);const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=stabProvs.filter(p=>hasWins(p)||p?.usageLimits?.geminiQuotaWindows?.length);const failProvs=stabProvs.filter(p=>isProbeFail(p)&&!p.usageLimits?.geminiQuotaWindows?.length).sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));if(allQuotaProvs.length===0&&failProvs.length===0)return Fallback?(0,${jsxNs}.jsx)(Fallback,{...props}):null;const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===providerInstanceId?0:1)-(b.instanceId===providerInstanceId?0:1));const cells=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"usage","data-quota-ui-managed":"true",children:[orderedProvs.map((prov,pIdx)=>{const isCur=prov.instanceId===providerInstanceId;const mdl=isCur?(activeModel||model||null):null;const split=qApi?.splitSidebarWindows?.(prov,mdl,isCur?2:1);if(!split?.inline.length)return null;const provTitle=prov?.displayName||prov?.driver||"";const mdlShort=mdl?String(mdl).split("/").pop():"";const planLabel=prov?.auth?.label||"";const headerText=mdlShort?provTitle+" · "+mdlShort:provTitle;return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:headerText,children:headerText}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:planLabel||(zh?"完整面板":"Limits")})]}),split.inline.map(group=>(0,${jsxNs}.jsx)("div",{
+function __T3ComposerTelemetryStrip({threadRef,threadDetail,usage,providers,providerInstanceId,activeModel,runs,activeThread,isWorking}){const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=threadRef&&threadRef.environmentId&&threadRef.threadId?threadRef.environmentId+"::"+threadRef.threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u1=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u1==="function")u1();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const live=qApi?.getComposerLive?.(threadRef)||null;const effDetail=live?live.threadDetail:threadDetail;const effUsage=live?live.contextWindow:usage;const effEnvId=threadRef?.environmentId||activeThread?.environmentId||null;const effProviders=__t3StabilizeQuotaProviders(__t3UseLiveProviders(effEnvId,null,live?live.providers:providers),now);const effProvId=live?live.providerInstanceId:providerInstanceId;const effModel=(live&&live.activeModel)||activeModel;const tel=(0,${reactNs}.useMemo)(()=>{if(effDetail&&threadRef&&globalThis.__t3QuotaUi?.publishThreadTelemetry){return globalThis.__t3QuotaUi.publishThreadTelemetry(threadRef,effDetail)}return null},[threadRef,effDetail]);const zh=qApi?qApi.isZh():!0;const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=Array.isArray(effProviders)?effProviders.filter(hasWins):[];const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const failProvs=Array.isArray(effProviders)?effProviders.filter(p=>isProbeFail(p)&&(p.instanceId===effProvId||/antigravity/i.test(String(p.driverKind||p.driver||p.provider||"")))).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1)):[];const multiProv=(orderedProvs.length+failProvs.length)>1;const driverTotals={};const stableIdxMap=new Map();for(const p of allQuotaProvs){const dk=String(p.driverKind||p.driver||p.provider||"other");driverTotals[dk]=(driverTotals[dk]||0)+1;stableIdxMap.set(p,driverTotals[dk])}const shortNameFor=(dk,p)=>{return /antigravity/i.test(dk)?"AG":/claude/i.test(dk)?"Claude":/codex|openai/i.test(dk)?"Codex":/cursor/i.test(dk)?"Cursor":/grok|xai/i.test(dk)?"Grok":/gemini/i.test(dk)?"Gemini":String(p.displayName||dk).split(/\\s+/)[0].slice(0,8)};const provItems=orderedProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const idx=stableIdxMap.get(p)||1,total=driverTotals[dk];const isCur=p.instanceId===effProvId;const split=qApi?.splitProviderWindows?qApi.splitProviderWindows(p,isCur?effModel:null,multiProv?1:2):{inline:[],sibling:[],overflowCount:0};const base=shortNameFor(dk,p);const pShort=total>1?base+idx:base;return{prov:p,key:p.instanceId||p.id||(dk+":"+pIdx),isCur,dk,pShort,total,topWins:split.inline,overflowCount:split.overflowCount}}).filter(it=>it.topWins.length>0);const failItems=failProvs.map((p,pIdx)=>{const dk=String(p.driverKind||p.driver||p.provider||"other");const diag=qApi?.formatProbeFailure?qApi.formatProbeFailure(p.usageLimits?.unavailable,zh):{shortTag:zh?"读取失败":"failed",title:zh?"配额查询失败":"Quota probe failed",detail:String(p.usageLimits?.unavailable?.message||"")};return{prov:p,key:"fail:"+(p.instanceId||p.id||(dk+":"+pIdx)),pShort:shortNameFor(dk,p),diag}});const cs=effUsage&&qApi?.computeContextSplit?qApi.computeContextSplit(effUsage,tel):{maxTok:effUsage?.maxTokens>0?effUsage.maxTokens:null,usedTok:effUsage?.usedTokens??0,usedPct:Number.isFinite(effUsage?.usedPercentage)?Math.round(effUsage.usedPercentage):null,lt:tel?.latestWithCache||tel?.latest||null,cachedTok:0,uncachedTok:effUsage?.usedTokens??0};const{maxTok,usedTok,usedPct,cachedTok,uncachedTok}=cs;const liveTtft=isWorking&&tel?.latest?.ttftMs!=null?tel.latest.ttftMs:null;if(!effUsage&&provItems.length===0&&failItems.length===0&&liveTtft===null)return isWorking?(0,${jsxNs}.jsx)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":"true",style:{display:"none"}}):null;const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};const usedShort=effUsage?(qApi?.fmtCompactTok?.(usedTok,!0)||""):"";const maxShort=maxTok?(qApi?.fmtCompactTok?.(maxTok,!0)||""):"";const ctxBtnCls="t3-tel-btn"+(usedPct!==null&&usedPct>=90?" t3-tel-btn-danger":usedPct!==null&&usedPct>=80?" t3-tel-btn-warn":"");return(0,${jsxNs}.jsxs)("div",{"data-slot":"composer-telemetry-strip","data-quota-ui-managed":"true","data-t3-working":isWorking?"true":"false",className:"t3-tel-strip",children:[(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group",children:[effUsage?(0,${jsxNs}.jsxs)("span",{className:ctxBtnCls,style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:zh?"上下文":"Ctx"}),(0,${jsxNs}.jsxs)("span",{className:"t3-tel-mini-bar",children:[maxTok&&cachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-cached",style:{width:Math.min(100,(cachedTok/maxTok)*100)+"%"}}):null,maxTok&&uncachedTok>0?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:Math.min(100,(uncachedTok/maxTok)*100)+"%"}}):null,!maxTok&&usedPct!==null?(0,${jsxNs}.jsx)("span",{className:"t3-tel-ctx-seg-uncached",style:{width:usedPct+"%"}}):null]}),usedShort?(0,${jsxNs}.jsx)("span",{style:{opacity:0.65},children:maxShort?usedShort+"/"+maxShort:usedShort}):null,usedPct!==null?(0,${jsxNs}.jsx)("span",{style:{color:usedPct>=90?"#ef4444":usedPct>=80?"#f59e0b":"var(--v9-fg)",fontWeight:600},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:usedPct,suffix:"%"})}):null]}):null,liveTtft!==null?(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn t3-tel-working-pill",style:{cursor:"default"},children:[(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:"TTFT"}),(0,${jsxNs}.jsx)("span",{className:"t3-shimmer-text",children:qApi?.fmtDurationMs?.(liveTtft)})]}):null]}),(0,${jsxNs}.jsxs)("div",{className:"t3-tel-group t3-tel-group-scroll",children:[provItems.map(item=>(0,${jsxNs}.jsxs)("span",{className:"t3-tel-btn",style:{cursor:"default"},title:item.prov.displayName||item.pShort,children:[item.topWins.map((w,idx)=>{const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),tone:"ok",paceTone:"neutral",shortTag:w.label};const fill=__t3QuotaFill(g.remaining,showUsed);const displayTag=multiProv?(/antigravity/i.test(item.dk)&&/^(gemini|claude|gpt)/i.test(String(w.label||""))?(item.total>1?item.pShort+" "+g.shortTag:g.shortTag):item.pShort):g.shortTag;return(0,${jsxNs}.jsxs)("span",{className:"inline-flex items-center gap-1",title:displayTag+" · "+__t3QuotaHint(g,zh,showUsed),children:[idx>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.35},children:"·"}):null,(0,${jsxNs}.jsx)(__T3WatchArc,{remaining:fill,tone:g.tone,size:15}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.72},children:displayTag}),(0,${jsxNs}.jsx)("span",{className:g.tone==="danger"?"t3-q-danger":g.tone==="warn"?"t3-q-warn":"",style:{fontWeight:600,color:g.tone==="ok"?"var(--v9-fg)":void 0},children:(0,${jsxNs}.jsx)(__T3RollNum,{value:fill,suffix:"%"})})]},w.id||idx)}),!multiProv&&item.overflowCount>0?(0,${jsxNs}.jsx)("span",{style:{opacity:0.55},children:"+"+item.overflowCount}):null]},item.key)),failItems.map(item=>(0,${jsxNs}.jsxs)("button",{type:"button",className:"t3-tel-btn t3-tel-btn-warn",title:(item.prov.displayName||item.pShort)+" — "+item.diag.title+"\\n"+item.diag.detail,onClick:openLimits,children:[(0,${jsxNs}.jsx)(__T3WarnIcon,{size:12}),(0,${jsxNs}.jsx)("span",{style:{opacity:0.8},children:item.pShort}),(0,${jsxNs}.jsx)("span",{style:{fontWeight:600},children:item.diag.shortTag})]},item.key))]})]})}
+function __T3LedQuotaSidebar(props){const{providerInstanceId,providers,activeModel,model,environmentId,threadId,cwd,Fallback}=props;const showUsed=__t3UseShowUsed();const[now,setNow]=(0,${reactNs}.useState)(()=>Date.now());const[,setTick]=(0,${reactNs}.useState)(0);const refKey=environmentId&&threadId?environmentId+"::"+threadId:"";(0,${reactNs}.useEffect)(()=>{const uMin=globalThis.__t3QuotaUi?.subscribeMinute?.(ts=>setNow(ts));const id=uMin?null:setInterval(()=>setNow(Date.now()),60000);const u=globalThis.__t3QuotaUi?.subscribe?.(()=>setTick(x=>x+1));const u2=globalThis.__t3QuotaUi?.subscribeComposerLive?.(k=>{if(!k||!refKey||k===refKey)setTick(x=>x+1)});return()=>{if(typeof uMin==="function")uMin();if(id)clearInterval(id);if(typeof u==="function")u();if(typeof u2==="function")u2()}},[refKey]);const qApi=globalThis.__t3QuotaUi;const zh=qApi?qApi.isZh():!0;const live=refKey?qApi?.getComposerLive?.({environmentId,threadId}):null;const baseProviders=Array.isArray(live?.providers)&&live.providers.length>0?live.providers:providers;const effProviders=__t3UseLiveProviders(environmentId,cwd,baseProviders);const effProvId=(live&&live.providerInstanceId)||providerInstanceId;const effActiveModel=(live&&live.activeModel)||activeModel||model||null;const stabProvs=__t3StabilizeQuotaProviders(effProviders,now);const hasWins=p=>Boolean(p&&Array.isArray(p.usageLimits?.windows)&&p.usageLimits.windows.some(w=>w&&w.id!=="custom_api"&&Number.isFinite(w.usedPercent))&&!p.usageLimits.unavailable);const isProbeFail=p=>Boolean(p&&p.enabled!==!1&&p.usageLimits?.unavailable?.reason==="probeFailed");const allQuotaProvs=stabProvs.filter(p=>hasWins(p)||p?.usageLimits?.geminiQuotaWindows?.length);const failProvs=stabProvs.filter(p=>isProbeFail(p)&&!p.usageLimits?.geminiQuotaWindows?.length).sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));if(allQuotaProvs.length===0&&failProvs.length===0)return Fallback?(0,${jsxNs}.jsx)(Fallback,{...props}):null;const orderedProvs=allQuotaProvs.slice().sort((a,b)=>(a.instanceId===effProvId?0:1)-(b.instanceId===effProvId?0:1));const cells=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19];const openLimits=()=>{try{const raw=window.localStorage.getItem("usage-page-preferences:v1");const pref=raw?JSON.parse(raw):{};pref.tab="limits";window.localStorage.setItem("usage-page-preferences:v1",JSON.stringify(pref))}catch{}const link=document.querySelector('a[href="/usage"], a[href*="/usage"]');if(link)link.click()};return(0,${jsxNs}.jsxs)("section",{className:"t3-tel-section","data-thread-details-telemetry":"usage","data-quota-ui-managed":"true",children:[orderedProvs.map((prov,pIdx)=>{const isCur=prov.instanceId===effProvId;const mdl=isCur?effActiveModel:null;const split=qApi?.splitSidebarWindows?.(prov,mdl,isCur?2:1);if(!split?.inline.length)return null;const provTitle=prov?.displayName||prov?.driver||"";const mdlShort=mdl?String(mdl).split("/").pop():"";const planLabel=prov?.auth?.label||"";const headerText=mdlShort?provTitle+" · "+mdlShort:provTitle;return(0,${jsxNs}.jsxs)("div",{className:"t3-tel-prov-block",children:[(0,${jsxNs}.jsxs)("div",{className:"flex items-center justify-between gap-2 text-xs",children:[(0,${jsxNs}.jsx)("span",{className:"truncate font-semibold text-foreground",title:headerText,children:headerText}),(0,${jsxNs}.jsx)("button",{type:"button",className:"shrink-0 text-2xs text-muted-foreground hover:text-foreground cursor-pointer transition-colors",onClick:openLimits,title:zh?"打开完整配额面板":"Open full limits panel",children:planLabel||(zh?"完整面板":"Limits")})]}),split.inline.map(group=>(0,${jsxNs}.jsx)("div",{
   className:"t3-tel-card",
   children:group.map(w=>{
     const g=qApi?.computeWindowGauge?.(w,now)||{remaining:Math.round(100-w.usedPercent),timeRemaining:null,tone:"ok"};
@@ -4583,7 +4911,7 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
     } else {
 
     const rzHeadMatch = out.match(
-      /([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.memo\)\(function\(([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),[\s\S]{0,120}?\{composerDraftTarget:[A-Za-z0-9_$]+,[\s\S]{0,300}?routeThreadRef:([A-Za-z0-9_$]+),[\s\S]{0,300}?activeThread:([A-Za-z0-9_$]+),activeThreadRuns:([A-Za-z0-9_$]+),[\s\S]{0,220}?phase:([A-Za-z0-9_$]+),/,
+      /([A-Za-z0-9_$]+)=\(0,[A-Za-z0-9_$]+\.memo\)\(function\(([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=\(0,[A-Za-z0-9_$]+\.c\)\(\d+\),[^;{}]{0,120}?\{composerDraftTarget:[A-Za-z0-9_$]+,[\s\S]{0,300}?routeThreadRef:([A-Za-z0-9_$]+),[\s\S]{0,300}?activeThread:([A-Za-z0-9_$]+),activeThreadRuns:([A-Za-z0-9_$]+),[\s\S]{0,220}?phase:([A-Za-z0-9_$]+),/,
     );
     const formEndMatch =
       out.match(
@@ -4591,11 +4919,18 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
       ) ||
       out.match(
         /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[(?:[A-Za-z0-9_$]+,)+\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{className:[`"']relative[`"'],children:\(0,[A-Za-z0-9_$]+\.jsx\)\([`"']div[`"'],\{"data-chat-composer-main-surface":[`"']true[`"'],[\s\S]{0,1150}?\}\)\}\)\}\))(\]\}\)(?:\}\);|,))/,
+      ) ||
+      out.match(
+        /("data-chat-composer-form":[`"']true[`"'],\.\.\.[A-Za-z0-9_$]+,children:\[[A-Za-z0-9_$,]+)(\]\}\)(?:\}\);|,))/,
       );
     const threadDetailMatch = out.match(/activeThreadRuns:([A-Za-z0-9_$]+)\?\.runs\?\?/);
-    const usageObjMatch = out.match(
-      /(usage:\{)(providerInstanceId:[A-Za-z0-9_$]+,(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:[A-Za-z0-9_$]+,sources:[^,}]+,contextWindow:[A-Za-z0-9_$]+\}\}(?:,[A-Za-z0-9_$]+:[A-Za-z0-9_$]+)*\),?\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{threadKey:[A-Za-z0-9_$]+,environmentId:([A-Za-z0-9_$]+)\.environmentId)/,
-    );
+    const usageObjMatch =
+      out.match(
+        /(usage:\{)(providerInstanceId:[A-Za-z0-9_$]+,(?:[A-Za-z0-9_$]+:[^,}]+,)*providers:[A-Za-z0-9_$]+,sources:[^,}]+,contextWindow:[A-Za-z0-9_$]+\}\}(?:,[A-Za-z0-9_$]+:[A-Za-z0-9_$]+)*\),?\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{threadKey:[A-Za-z0-9_$]+,environmentId:([A-Za-z0-9_$]+)\.environmentId)/,
+      ) ||
+      out.match(
+        /(usage:\{)(providerInstanceId:[A-Za-z0-9_$]+,(?:[A-Za-z0-9_$]+:[^,}]+,)*sources:[^,}]+,contextWindow:[A-Za-z0-9_$]+\}(?:,[A-Za-z0-9_$]+:[A-Za-z0-9_$]+)*\}\),?\(0,[A-Za-z0-9_$]+\.jsx\)\([A-Za-z0-9_$]+,\{threadKey:[A-Za-z0-9_$]+,environmentId:[A-Za-z0-9_$]+)/,
+      );
     if (rzHeadMatch && formEndMatch && threadDetailMatch) {
       const [, rzCompName, rzPropsVar, routeRefVar, activeThreadVar, runsVar, phaseVar] = rzHeadMatch;
       const threadDetailVar = threadDetailMatch[1];
@@ -4628,24 +4963,27 @@ function __T3ContextBreakdownSidebar({usage,environmentId,threadId}){const[,setT
           formEndMatch[0],
           () => `${formEndMatch[1]},(0,${jsxNs}.jsx)(__T3ComposerTelemetryStrip,{threadRef:${routeRefVar},threadDetail:${rzPropsVar}.t3ThreadDetail,usage:${rzPropsVar}.t3ContextWindow,providers:${rzPropsVar}.t3Providers,providerInstanceId:${rzPropsVar}.t3ProviderInstanceId,activeModel:${activeThreadVar}?.modelSelection?.model||${rzPropsVar}.reportedModelSelection?.model||null,runs:${runsVar},activeThread:${activeThreadVar},isWorking:${phaseVar}==="running"||${phaseVar}==="connecting"})${formEndMatch[2]}`,
         );
-        // Attach activeModel to ChatView usage object so Right Sidebar knows active model pool (e.g. Gemini vs Claude)
+        // Attach activeModel (and providers on v0.1.17+) to ChatView usage object so Right Sidebar knows active model pool & providers
         if (usageObjMatch) {
-          const threadObjVar = usageObjMatch[3];
+          const threadObjVar = usageObjMatch[3] || rzMemoMatch?.[4];
+          const needsProvidersProp = !usageObjMatch[2].includes("providers:");
+          const provProp = needsProvidersProp ? `providers:${providersVar},` : "";
+          const activeModelProp = threadObjVar ? `activeModel:${threadObjVar}?.modelSelection?.model??null,` : "";
           out = out.replace(
             usageObjMatch[0],
-            () => `${usageObjMatch[1]}activeModel:${threadObjVar}?.modelSelection?.model??null,${usageObjMatch[2]}`,
+            () => `${usageObjMatch[1]}${activeModelProp}${provProp}${usageObjMatch[2]}`,
           );
         }
-        // Upgrade Right Sidebar: v0.1.13 array layout & v0.1.14 keyed reorderable block map
+        // Upgrade Right Sidebar: v0.1.13 array layout & v0.1.14–0.1.17+ keyed reorderable block map
         out = out.replace(
           /([A-Za-z0-9_$]+)\.usage\?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{\.\.\.([A-Za-z0-9_$]+)\.usage\}\):null,\1\.context&&\4\.usage\.contextWindow\?\(0,\2\.jsx\)\(([A-Za-z0-9_$]+),\{usage:\4\.usage\.contextWindow\}\):null/,
           (_, visV, jNs, duComp, eArg, _ouComp) =>
             `${visV}.context&&(${eArg}.usage.contextWindow||globalThis.__t3QuotaUi?.getThreadTelemetry?.(${eArg}.environmentId,${eArg}.threadId)?.sessionAvgGenerationTps!=null)?(0,${jNs}.jsx)(__T3ContextBreakdownSidebar,{usage:${eArg}.usage.contextWindow,environmentId:${eArg}.environmentId,threadId:${eArg}.threadId}):null,${visV}.usage?(0,${jNs}.jsx)(__T3LedQuotaSidebar,{...${eArg}.usage,Fallback:${duComp}}):null`,
         );
         out = out.replace(
-          /usage:([A-Za-z0-9_$]+)\.usage\?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{\.\.\.([A-Za-z0-9_$]+)\.usage,environmentId:\4\.environmentId\}\):null,context:\1\.context&&\4\.usage\.contextWindow\?\(0,\2\.jsx\)\(([A-Za-z0-9_$]+),\{usage:\4\.usage\.contextWindow\}\):null/,
-          (_, visV, jNs, duComp, eArg, _ouComp) =>
-            `usage:${visV}.usage?(0,${jNs}.jsx)(__T3LedQuotaSidebar,{...${eArg}.usage,environmentId:${eArg}.environmentId,Fallback:${duComp}}):null,context:${visV}.context&&(${eArg}.usage.contextWindow||globalThis.__t3QuotaUi?.getThreadTelemetry?.(${eArg}.environmentId,${eArg}.threadId)?.sessionAvgGenerationTps!=null)?(0,${jNs}.jsx)(__T3ContextBreakdownSidebar,{usage:${eArg}.usage.contextWindow,environmentId:${eArg}.environmentId,threadId:${eArg}.threadId}):null`,
+          /usage:([A-Za-z0-9_$]+)\.usage\?\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{\.\.\.([A-Za-z0-9_$]+)\.usage,environmentId:\4\.environmentId(,cwd:\4\.gitCwd)?\}\):null,context:\1\.context&&\4\.usage\.contextWindow\?\(0,\2\.jsx\)\(([A-Za-z0-9_$]+),\{usage:\4\.usage\.contextWindow\}\):null/,
+          (_, visV, jNs, duComp, eArg, cwdTail = "", _ouComp) =>
+            `usage:${visV}.usage?(0,${jNs}.jsx)(__T3LedQuotaSidebar,{...${eArg}.usage,environmentId:${eArg}.environmentId,threadId:${eArg}.threadId${cwdTail},Fallback:${duComp}}):null,context:${visV}.context&&(${eArg}.usage.contextWindow||globalThis.__t3QuotaUi?.getThreadTelemetry?.(${eArg}.environmentId,${eArg}.threadId)?.sessionAvgGenerationTps!=null)?(0,${jNs}.jsx)(__T3ContextBreakdownSidebar,{usage:${eArg}.usage.contextWindow,environmentId:${eArg}.environmentId,threadId:${eArg}.threadId}):null`,
         );
         out += `\n${watchArcHelpers}\n`;
       }
@@ -4853,6 +5191,16 @@ export function patchSettingsNotificationBundle(src) {
 }
 
 // Project Focus Sidebar UI (v0.1.16+): single-row view switcher + 4-tier monochrome Glass hierarchy
+export function patchRouterViewTransitionBundle(src) {
+  if (typeof src !== "string") return src;
+  if (src.includes("t3-apple-route")) return src;
+  const re = /(routeTree:[A-Za-z0-9_$]+,history:[A-Za-z0-9_$]+\([^)]*\),context:\{\},defaultPreload:[`"']intent[`"'])(\})/;
+  if (!re.test(src)) return src;
+  const vtSnippet =
+    ',defaultViewTransition:{types:function(e){try{if(!e||!e.pathChanged)return!1;if(typeof document=="undefined"||document.hidden)return!1;if(typeof window!="undefined"&&window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches)return!1;return["t3-apple-route"]}catch{return!1}}}';
+  return src.replace(re, (_, head, tail) => head + vtSnippet + tail);
+}
+
 export function patchSidebarFocusBundle(src) {
   if (src.includes("__T3SidebarFocusBar")) return src;
   let out = src;
@@ -4865,7 +5213,7 @@ export function patchSidebarFocusBundle(src) {
     /(\[([A-Za-z0-9_$]+),[A-Za-z0-9_$]+\]=\(0,([A-Za-z0-9_$]+)\.useState\)\(``\),\[[A-Za-z0-9_$]+,[A-Za-z0-9_$]+\]=\(0,\3\.useState\)\(null\))/,
   );
   const sidebarVarsMatch = out.match(
-    /\{pinnedThreads:([A-Za-z0-9_$]+),draggableThreadKeys:[A-Za-z0-9_$]+,activeThreads:([A-Za-z0-9_$]+),workingThreads:([A-Za-z0-9_$]+),[\s\S]{0,360}?projectFolders:([A-Za-z0-9_$]+),toggleProjectFolder:([A-Za-z0-9_$]+),toggleProjectFolderShowAll:[A-Za-z0-9_$]+,[\s\S]{0,260}?threadByKey:([A-Za-z0-9_$]+),[\s\S]{0,160}?sectionByThreadKey:([A-Za-z0-9_$]+),/,
+    /\{pinnedThreads:([A-Za-z0-9_$]+),draggableThreadKeys:[A-Za-z0-9_$]+,activeThreads:([A-Za-z0-9_$]+),workingThreads:([A-Za-z0-9_$]+),[\s\S]{0,600}?projectFolders:([A-Za-z0-9_$]+),toggleProjectFolder:([A-Za-z0-9_$]+),toggleProjectFolderShowAll:[A-Za-z0-9_$]+,[\s\S]{0,300}?threadByKey:([A-Za-z0-9_$]+),[\s\S]{0,200}?sectionByThreadKey:([A-Za-z0-9_$]+),/,
   );
   const groupOutlinesVar = out.match(/\{outlines:[A-Za-z0-9_$]+,groupOutlines:([A-Za-z0-9_$]+),groupOutlinesByGroup:/)?.[1];
   const workingFn = out.match(/&&![A-Za-z0-9_$]+\.group&&([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+\)\?`working`:`active`/)?.[1];
@@ -4874,6 +5222,11 @@ export function patchSidebarFocusBundle(src) {
   const fixedHdrMatch = out.match(
     /fixedHeader:\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{className:`z-\[1\]`,children:(\(0,\1\.jsx\)\([A-Za-z0-9_$]+,\{hasProjects:[^}]+?,isSearching:([A-Za-z0-9_$]+),[^}]+?\}\))\}\)/,
   );
+  const fixedHdrMatchV17 = !fixedHdrMatch
+    ? out.match(
+        /let ([A-Za-z0-9_$]+);[A-Za-z0-9_$]+\[\d+\]!==([A-Za-z0-9_$]+)\|\|[A-Za-z0-9_$]+\[\d+\]!==([A-Za-z0-9_$]+)\?\(\1=\(0,([A-Za-z0-9_$]+)\.jsx\)\(([A-Za-z0-9_$]+),\{className:[`"']z-\[1\][`"'],onBlur:\2,children:\3\}\),[A-Za-z0-9_$]+\[\d+\]=\2,[A-Za-z0-9_$]+\[\d+\]=\3,[A-Za-z0-9_$]+\[\d+\]=\1\):\1=[A-Za-z0-9_$]+\[\d+\];/,
+      )
+    : null;
   const loopMatch = out.match(
     /(for\(let [A-Za-z0-9_$]+ of [A-Za-z0-9_$]+\.threads\)([A-Za-z0-9_$]+)\.push\(([A-Za-z0-9_$]+)\([A-Za-z0-9_$]+,`active`,[A-Za-z0-9_$]+\)\)[\s\S]{0,3200}?settled-placeholder`\)\)\})return \2\}\)\(\),/,
   );
@@ -4886,7 +5239,7 @@ export function patchSidebarFocusBundle(src) {
     !workingFn ||
     !statusFn ||
     !keyFn ||
-    !fixedHdrMatch ||
+    (!fixedHdrMatch && !fixedHdrMatchV17) ||
     !loopMatch
   ) {
     return src;
@@ -4894,7 +5247,7 @@ export function patchSidebarFocusBundle(src) {
 
   const reactNs = searchStateMatch[3];
   const [, pinnedVar, activeVar, workingVar, foldersVar, toggleFolderFn, , sectionByKeyVar] = sidebarVarsMatch;
-  const [fixedHdrFull, jsxNs, hdrWrapComp, searchBarJsx] = fixedHdrMatch;
+  const jsxNs = fixedHdrMatch ? fixedHdrMatch[1] : fixedHdrMatchV17[4];
   const [loopFull, loopPrefix, outArrVar, rowRenderFn] = loopMatch;
 
   // 1. Build 4-tier Project Focus hierarchy inside the un-memoized Qo thread list builder
@@ -4967,10 +5320,19 @@ export function patchSidebarFocusBundle(src) {
     `onToggleView:__next=>{if(typeof globalThis.__t3NativeUpdateSettings==="function")globalThis.__t3NativeUpdateSettings({boringSidebarEnabled:Boolean(__next)})}` +
     `})`;
 
-  out = out.replace(
-    fixedHdrFull,
-    () => `fixedHeader:(0,${jsxNs}.jsxs)(${hdrWrapComp},{className:"z-[1] t3-sb-hdr-row",children:[${searchBarJsx},${focusBarJsx}]})`,
-  );
+  if (fixedHdrMatch) {
+    const [fixedHdrFull, , hdrWrapComp, searchBarJsx] = fixedHdrMatch;
+    out = out.replace(
+      fixedHdrFull,
+      () => `fixedHeader:(0,${jsxNs}.jsxs)(${hdrWrapComp},{className:"z-[1] t3-sb-hdr-row",children:[${searchBarJsx},${focusBarJsx}]})`,
+    );
+  } else {
+    const [fixedHdrFullV17, csVar, onBlurVar, searchBarVar, , hdrWrapComp] = fixedHdrMatchV17;
+    out = out.replace(
+      fixedHdrFullV17,
+      () => `const ${csVar}=(0,${reactNs}.useMemo)(()=>(0,${jsxNs}.jsxs)(${hdrWrapComp},{className:"z-[1] t3-sb-hdr-row",onBlur:${onBlurVar},children:[${searchBarVar},${focusBarJsx}]}),[${onBlurVar},${searchBarVar},${boringVar}]);`,
+    );
+  }
 
   // 3. Append lightweight bilingual __T3SidebarFocusBar component (single frameless ghost toggle + one-time Project Focus seed)
   const focusComp = `
@@ -5048,11 +5410,18 @@ function patchMainLocaleBundle(src) {
       `${applyHead}try{if((${langArg}==="zh"||${langArg}==="en")&&globalThis.__t3QuotaUi&&globalThis.__t3QuotaUi.getLang()!==${langArg}){window.localStorage.setItem("t3code:quota-ui-lang",${langArg});document.documentElement.dataset.quotaUiLang=${langArg};window.dispatchEvent(new CustomEvent("t3-quota-ui:change",{detail:{lang:${langArg},currency:globalThis.__t3QuotaUi.getCurrency(),rate:globalThis.__t3QuotaUi.getRate()}}))}}catch{}${applyTail}${refreshFnBlock}function ${setLangFn}(${setLangArg}){${saveSettingsFn}({language:${setLangArg}})}globalThis.__t3NativeSetLocale=${setLangFn};function ${initFn}(){${rleFn}(${setLangFn}),${subFn}(${refreshFn}),${refreshFn}();try{const __q=globalThis.__t3QuotaUi;if(__q){const __nativeLang=${getSettingsFn}().language;if(__nativeLang==="zh"||__nativeLang==="en"){if(__q.getLang()!==__nativeLang){window.localStorage.setItem("t3code:quota-ui-lang",__nativeLang);document.documentElement.dataset.quotaUiLang=__nativeLang}}else if((!__nativeLang||__nativeLang==="system")&&!window.localStorage.getItem("t3code:quota-ui-native-lang-seeded")){window.localStorage.setItem("t3code:quota-ui-native-lang-seeded","1");if(__q.getLang()==="zh")${setLangFn}("zh")}}}catch{}}`,
   );
   if (v13 !== src) return v13;
-  // v0.1.14+ runtime-*.js locale provider bridge
-  return src.replace(
+  // v0.1.14–0.1.16 runtime-*.js locale provider bridge
+  const v14 = src.replace(
     /(return [A-Za-z0-9_$]+\.current\?\?=new [A-Za-z0-9_$]+,)(\(0,[A-Za-z0-9_$]+\.jsxs\)\([A-Za-z0-9_$]+,\{locale:[^}]+?,setLocale:([A-Za-z0-9_$]+),setRegion:[A-Za-z0-9_$]+,setEnableI18n:[A-Za-z0-9_$]+,i18nStore:)/,
     (_, retPrefix, jsxTail, setLocVar) =>
       `${retPrefix}(globalThis.__t3NativeSetLocale=l=>{try{${setLocVar}(l==="zh"?"zh-CN":"en")}catch{}}),${jsxTail}`,
+  );
+  if (v14 !== src) return v14;
+  // v0.1.17+ ownerWindow-*.js locale provider bridge (no setRegion/setEnableI18n props)
+  return src.replace(
+    /(return)(\(0,[A-Za-z0-9_$]+\.jsxs\)\([A-Za-z0-9_$]+,\{locale:[^}]+?,setLocale:([A-Za-z0-9_$]+),i18nStore:)/,
+    (_, ret, jsxTail, setLocVar) =>
+      `${ret} (globalThis.__t3NativeSetLocale=l=>{try{${setLocVar}(l==="zh"?"zh-CN":"en")}catch{}}),${jsxTail}`,
   );
 }
 
@@ -6383,24 +6752,34 @@ const layerAssetRoute =`;
       const [ , fpFnName, settingsVar, optsVar ] = minFpMatch;
       const fpIdx = minFpMatch.index;
       const fpBody = out.slice(fpIdx, fpIdx + 12000);
-      const metaMatch = fpBody.match(/([A-Za-z0-9_$]+)=yield\*[A-Za-z0-9_$]+\(\{draft:[A-Za-z0-9_$]+,authRevision:0\}\)/);
+      const metaMatch = fpBody.match(/([A-Za-z0-9_$]+)=yield\*[A-Za-z0-9_$]+\(\{draft:[A-Za-z0-9_$]+,authRevision:0(?:,[^}]+)?\}\)/);
       const genMatch = fpBody.match(/=([A-Za-z0-9_$]+)\(function\*\(\)\{/);
       const managedMatch = fpBody.match(/([A-Za-z0-9_$]+)=yield\*([A-Za-z0-9_$]+)\(\{resolveMaintenance:/);
-      const enrichMatch = fpBody.match(
+      const enrichMatchV15 = fpBody.match(
         /enrichSnapshot:\(\{publishSnapshot:([A-Za-z0-9_$]+)\}\)=>([^\n;}]+\.pipe\([A-Za-z0-9_$]+\([A-Za-z0-9_$]+=>[A-Za-z0-9_$]+\.stampIdentity\([A-Za-z0-9_$]+\.draft\)\.pipe\([A-Za-z0-9_$]+\(\1\)\)\)\))/,
       );
+      const enrichMatchV17 = !enrichMatchV15
+        ? fpBody.match(
+            /enrichSnapshot:(\(\{[^}]*publishSnapshot:[A-Za-z0-9_$]+[^}]*\}\))=>([\s\S]{0,420}?\.stampIdentity\([A-Za-z0-9_$]+\)\)\)\}\)\)\))/,
+          )
+        : null;
+      const enrichMatch = enrichMatchV15 || enrichMatchV17;
       const tryPromiseMatch = out.match(/([A-Za-z0-9_$]+)\(\{try:(?:\(\)|[A-Za-z0-9_$]+)=>new Promise\(\(/);
       const allMatch = out.match(/=yield\*([A-Za-z0-9_$]+)\(\[[^\]]+\],\{concurrency:`unbounded`\}\)/);
       const metaVar = metaMatch?.[1];
       const getMatch = metaVar ? fpBody.match(new RegExp(`yield\\*([A-Za-z0-9_$]+)\\(${metaVar.replace(/\$/g, "\\$")}\\)`)) : null;
-      const updMatch = metaVar ? fpBody.match(new RegExp(`([A-Za-z0-9_$]+)\\(${metaVar.replace(/\$/g, "\\$")},[A-Za-z0-9_$]+=>\\(\\{\\.\\.\\.[A-Za-z0-9_$]+,draft:\\{`)) : null;
+      const updMatch = metaVar
+        ? fpBody.match(new RegExp(`([A-Za-z0-9_$]+)\\(${metaVar.replace(/\$/g, "\\$")},[A-Za-z0-9_$]+=>\\(\\{\\.\\.\\.[A-Za-z0-9_$]+,draft:\\{`)) ||
+          fpBody.match(new RegExp(`([A-Za-z0-9_$]+)\\(${metaVar.replace(/\$/g, "\\$")},([A-Za-z0-9_$]+)=>\\2\\.draft\\.auth\\.status===\`unauthenticated\`\\?\\2:\\{\\.\\.\\.\\2,draft:\\{`))
+        : null;
       if (metaVar && genMatch && managedMatch && enrichMatch && tryPromiseMatch && allMatch && getMatch && updMatch) {
         const genFn = genMatch[1];
         const getFn = getMatch[1];
         const updFn = updMatch[1];
         const tryPromiseFn = tryPromiseMatch[1];
         const allFn = allMatch[1];
-        const [ , pubArg, origEnrichExpr ] = enrichMatch;
+        const enrichArgsExpr = enrichMatchV15 ? `({publishSnapshot:${enrichMatchV15[1]}})` : enrichMatchV17[1];
+        const origEnrichExpr = enrichMatch[2];
 
         // 1. Pass profileDirectory into makeAntigravityProvider caller
         const callRe = new RegExp(
@@ -6410,7 +6789,7 @@ const layerAssetRoute =`;
 
         // 2. Short-circuit native AntigravityProvider.refreshUsage to avoid colliding with our 5h+weekly poller
         const usageGateMatch = fpBody.match(
-          /AntigravityProvider\.refreshUsage`\)\(function\*\([^)]*\)\{if\(!([A-Za-z0-9_$]+)\.probeUsage\|\|\(yield\*[A-Za-z0-9_$]+\)\)return;if\(!\(yield\*([A-Za-z0-9_$]+)\)\)return yield\*([A-Za-z0-9_$]+);/,
+          /AntigravityProvider\.refreshUsage`\)\(function\*\([^)]*\)\{if\(!([A-Za-z0-9_$]+)\.probeUsage(?:\|\|\(yield\*[A-Za-z0-9_$]+\))?\)return;if\(!\(yield\*([A-Za-z0-9_$]+)\)\)return yield\*([A-Za-z0-9_$]+);/,
         );
         const usageAccessGuard = usageGateMatch
           ? `if(!(yield*${usageGateMatch[2]}))return yield*${usageGateMatch[3]};`
@@ -6436,7 +6815,7 @@ const layerAssetRoute =`;
         // 4. Merge __t3AgyQuotaLoop into enrichSnapshot
         out = out.replace(
           enrichMatch[0],
-          () => `enrichSnapshot:({publishSnapshot:${pubArg}})=>${allFn}([${origEnrichExpr},__t3AgyQuotaLoop],{concurrency:"unbounded"})`,
+          () => `enrichSnapshot:${enrichArgsExpr}=>${allFn}([${origEnrichExpr},__t3AgyQuotaLoop],{concurrency:"unbounded"})`,
         );
 
         // 5. Reset quota caches on clearAccountMetadata
@@ -6454,16 +6833,25 @@ const layerAssetRoute =`;
   //    status:"ready" + models:[] and wipes the global catalog & disk cache.
   if (!out.includes("__t3AgyM")) {
     out = out.replace(
-      /(\b(?:let|const)\s*\{\s*message\s*:\s*[A-Za-z0-9_$]+\s*,\s*\.\.\.([A-Za-z0-9_$]+)\s*\}\s*=\s*[A-Za-z0-9_$]+\.draft[\s\S]{0,650}?\bmodels\s*:\s*)(buildAntigravityModelsFromSession\([^)]+\))([\s\S]{0,220}?isOtherAccount\(\2\.auth\.email\s*,\s*([A-Za-z0-9_$]+)\))/,
-      (_, pre, draftVar, callExpr, post, emailVar) =>
-        `${pre}((__t3AgyM)=>__t3AgyM.length>0||isOtherAccount(${draftVar}.auth.email,${emailVar})?__t3AgyM:(${draftVar}.models?.length?${draftVar}.models:__t3AgyM))(${callExpr})${post}`,
+      /(\b(?:let|const)\s*\{\s*message\s*:\s*[A-Za-z0-9_$]+\s*,\s*\.\.\.([A-Za-z0-9_$]+)\s*\}\s*=\s*[A-Za-z0-9_$]+\.draft[\s\S]{0,650}?\bmodels\s*:\s*)(buildAntigravityModelsFromSession\([^)]+\))([\s\S]{0,220}?isOtherAccount\((\2(?:\.auth\.email)?)\s*,\s*([A-Za-z0-9_$]+)\))/,
+      (_, pre, draftVar, callExpr, post, otherArg, emailVar) =>
+        `${pre}((__t3AgyM)=>__t3AgyM.length>0||isOtherAccount(${otherArg},${emailVar})?__t3AgyM:(${draftVar}.models?.length?${draftVar}.models:__t3AgyM))(${callExpr})${post}`,
     );
   }
   if (!out.includes("__t3AgyCfgGuard")) {
-    out = out.replace(
-      /(AntigravityProvider\.onConfigOptionsUpdated[`"']\)\(function\*\([^)]*\)\{[\s\S]{0,260}?\b(?:let|const)\s+([A-Za-z0-9_$]+)\s*=\s*buildAntigravityModelsFromSession\([^)]+\)\s*;)/,
-      (_, pre, modelsVar) => `${pre}if(${modelsVar}.length===0)return;/*__t3AgyCfgGuard*/`,
-    );
+    const cfgV17Re =
+      /(AntigravityProvider\.onConfigOptionsUpdated[`"']\)\(function\*\([^)]*\)\{[\s\S]{0,200}?if\([A-Za-z0-9_$]+\.draft\.auth\.status!==[`"']authenticated[`"']\)return ([A-Za-z0-9_$]+\(\));\s*\b(?:let|const)\s+([A-Za-z0-9_$]+)\s*=\s*buildAntigravityModelsFromSession\([^)]+\)\s*;)/;
+    if (cfgV17Re.test(out)) {
+      out = out.replace(
+        cfgV17Re,
+        (_, pre, noneExpr, modelsVar) => `${pre}if(${modelsVar}.length===0)return ${noneExpr};/*__t3AgyCfgGuard*/`,
+      );
+    } else {
+      out = out.replace(
+        /(AntigravityProvider\.onConfigOptionsUpdated[`"']\)\(function\*\([^)]*\)\{[\s\S]{0,260}?\b(?:let|const)\s+([A-Za-z0-9_$]+)\s*=\s*buildAntigravityModelsFromSession\([^)]+\)\s*;)/,
+        (_, pre, modelsVar) => `${pre}if(${modelsVar}.length===0)return;/*__t3AgyCfgGuard*/`,
+      );
+    }
   }
 
   return out;
@@ -6476,7 +6864,7 @@ export function patchQuotaPublisherBundle(pubText) {
       `}, input.quotaFromProviderDraft ? nextSnapshot.usageLimits : state.snapshot.usageLimits);${ifPrefix}${pubGuard}${eqTail}`,
   );
   // v0.1.15+ minified makeManagedServerProvider & publishEnrichedSnapshot
-  if (!pubUpdated.includes("quotaFromProviderDraft")) {
+  if (!pubUpdated.includes("__t3QuotaFromDraft") && !pubUpdated.includes("input.quotaFromProviderDraft ?")) {
     const minMgrRe = /([A-Za-z0-9_$]+\(`makeManagedServerProvider`\)\(function\*\(([A-Za-z0-9_$]+)\)\{)/;
     const minPubRe = /([A-Za-z0-9_$]+\(`publishEnrichedSnapshot`\)\(function\*\(([A-Za-z0-9_$]+),([A-Za-z0-9_$]+)\)\{let [A-Za-z0-9_$]+=yield\*[A-Za-z0-9_$]+\([A-Za-z0-9_$]+,([A-Za-z0-9_$]+)=>\{if\(\4\.enrichmentGeneration!==\2\)return\[null,\4\];let [A-Za-z0-9_$]+=withUsageLimits\([^;]+?,)(\4\.snapshot\.usageLimits)(\);return \4\.published&&)/;
     if (minMgrRe.test(pubUpdated) && minPubRe.test(pubUpdated)) {
@@ -6499,12 +6887,14 @@ export function patchQuotaPublisherBundle(pubText) {
         "windows: published.windows,\n\t\t...(published.geminiQuotaWindows?.length && !probed.geminiQuotaWindows?.length ? { geminiQuotaWindows: published.geminiQuotaWindows } : {})",
       ),
   );
-  // v0.1.15+ minified resolveUsageLimitsAfterProbe
-  pubUpdated = pubUpdated.replace(
-    /(function resolveUsageLimitsAfterProbe\([A-Za-z0-9_$]+\)\{let\{published:([A-Za-z0-9_$]+),probed:([A-Za-z0-9_$]+)\}=[A-Za-z0-9_$]+;[\s\S]{0,260}?\.\.\.\3,checkedAt:\2\.checkedAt,windows:\2\.windows)(\})/,
-    (_, pre, pubVar, probeVar, close) =>
-      `${pre},...(${pubVar}.geminiQuotaWindows?.length&&!${probeVar}.geminiQuotaWindows?.length?{geminiQuotaWindows:${pubVar}.geminiQuotaWindows}:{})}${close.slice(1)}`,
-  );
+  // v0.1.15–0.1.17+ minified resolveUsageLimitsAfterProbe
+  if (!pubUpdated.includes("geminiQuotaWindows:")) {
+    pubUpdated = pubUpdated.replace(
+      /(function resolveUsageLimitsAfterProbe\([A-Za-z0-9_$]+\)\{let\{published:([A-Za-z0-9_$]+),probed:([A-Za-z0-9_$]+)(?:,[^}]+)?\}=[A-Za-z0-9_$]+;[\s\S]{0,900}?\.\.\.\3,checkedAt:\2\.checkedAt,windows:\2\.windows)(\})/,
+      (_, pre, pubVar, probeVar, close) =>
+        `${pre},...(${pubVar}.geminiQuotaWindows?.length&&!${probeVar}.geminiQuotaWindows?.length?{geminiQuotaWindows:${pubVar}.geminiQuotaWindows}:{})}${close.slice(1)}`,
+    );
+  }
   // Retain cached Antigravity models when an enabled, installed, authenticated snapshot emits models:[]
   // (protects even right after server restart before draft.models has been populated in-memory).
   // Still clears cleanly on sign-out (auth.status === "unauthenticated"), disable, or uninstall.
@@ -7477,7 +7867,7 @@ async function main() {
     }
 
     if (
-      updated.includes("usage-page-preferences:v1") &&
+      (updated.includes("usage-page-preferences:v1") || updated.includes("usagePagePreferences")) &&
       (updated.includes("Cost by type") || updated.includes("按类型费用"))
     ) {
       updated = patchChatUsageBundle(updated);
@@ -7541,6 +7931,14 @@ async function main() {
     }
 
     if (
+      updated.includes("defaultPreload:") &&
+      updated.includes("routeTree:") &&
+      updated.includes("startViewTransition")
+    ) {
+      updated = patchRouterViewTransitionBundle(updated);
+    }
+
+    if (
       updated.includes("boringSidebarEnabled") &&
       updated.includes("projectFolders:") &&
       updated.includes("fixedHeader:")
@@ -7601,7 +7999,7 @@ async function main() {
       !updated.includes("attachLiquidGlassDocument")
     ) {
       updated = updated.replace(
-        /(let ([A-Za-z0-9_$]+)=window\.open\(`about:blank`,[A-Za-z0-9_$]+,`popup`\);if\(\2===null\)return!1;[A-Za-z0-9_$]+\(\2\.document\);let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\.document\),([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\.document,[A-Za-z0-9_$]+\),([A-Za-z0-9_$]+)=\(\)=>\{\3\(\),\4\(\)\};)/,
+        /(let ([A-Za-z0-9_$]+)=window\.open\(`about:blank`,[A-Za-z0-9_$]+,`popup`\);if\(\2===null\)return!1;[A-Za-z0-9_$]+\(\2\.document\)(?:,[A-Za-z0-9_$]+\(\2\.document\))?;let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\.document\),([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(\2\.document,[A-Za-z0-9_$]+\),([A-Za-z0-9_$]+)=\(\)=>\{\3\(\),\4\(\)\};)/,
         (full, _all, winV, sV, cV, lV) =>
           full.replace(
             `${lV}=()=>{${sV}(),${cV}()};`,
@@ -7626,7 +8024,7 @@ async function main() {
 
   // 3. Scan server dist bundles dynamically (hash-agnostic)
   let needsDraftQuota = false;
-  let quotaPublisherBundle = null;
+  const quotaPublisherBundles = new Set();
   for (const rel of allFiles) {
     if (!rel.startsWith("apps/server/dist/") || !rel.endsWith(".mjs")) {
       continue;
@@ -7663,8 +8061,13 @@ async function main() {
         featureHits.geminiSidebarServerSchema = true;
       }
     }
-    if (updated.includes('fn("publishEnrichedSnapshot")') || updated.includes("(`publishEnrichedSnapshot`)")) {
-      quotaPublisherBundle = rel;
+    if (
+      updated.includes('fn("publishEnrichedSnapshot")') ||
+      updated.includes("(`publishEnrichedSnapshot`)") ||
+      updated.includes("function resolveUsageLimitsAfterProbe(") ||
+      updated.includes("mergeProviderModels")
+    ) {
+      quotaPublisherBundles.add(rel);
     }
     if (
       updated.includes("T3CODE_TELEMETRY_ENABLED") ||
@@ -7784,15 +8187,21 @@ async function main() {
     writeTextIfChanged(desktopMainRel, deskWorking, "desktop-runtime");
   }
 
-  if (needsDraftQuota && quotaPublisherBundle) {
-    const pubText = readText(quotaPublisherBundle);
-    const pubUpdated = patchQuotaPublisherBundle(pubText);
-    if (
-      pubUpdated.includes("input.quotaFromProviderDraft ? nextSnapshot.usageLimits") ||
-      pubUpdated.includes("__t3QuotaFromDraft?")
-    ) {
-      writeTextIfChanged(quotaPublisherBundle, pubUpdated, "server-runtime");
-      featureHits.runtimeOauth = true;
+  if (needsDraftQuota && quotaPublisherBundles.size > 0) {
+    for (const pubRel of quotaPublisherBundles) {
+      const pubText = replacements.has(pubRel)
+        ? replacements.get(pubRel).toString("utf8")
+        : readText(pubRel);
+      const pubUpdated = patchQuotaPublisherBundle(pubText);
+      if (pubUpdated !== pubText) {
+        writeTextIfChanged(pubRel, pubUpdated, "server-runtime");
+      }
+      if (
+        pubUpdated.includes("input.quotaFromProviderDraft ? nextSnapshot.usageLimits") ||
+        pubUpdated.includes("__t3QuotaFromDraft?")
+      ) {
+        featureHits.runtimeOauth = true;
+      }
     }
   }
 
