@@ -4,6 +4,20 @@
  */
 :root {
   --v9-spring: cubic-bezier(0.3, 0.7, 0.2, 1);
+  /* Apple SwiftUI-calibrated GPU linear() physical spring curves */
+  --apple-spring-smooth: linear(
+    0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%,
+    1.017 19.3%, 1.031 21.5%, 1.019 25.4%, 1.002 33.4%, 0.999 42.4%, 1
+  );
+  --apple-spring-snappy: linear(
+    0, 0.012, 0.048 2.2%, 0.191 4.6%, 0.562 9.1%, 0.878 13.7%, 1.028 17.8%,
+    1.059 20.6%, 1.036 25.4%, 0.997 34.1%, 0.999 46%, 1
+  );
+  --apple-spring-bouncy: linear(
+    0, 0.014, 0.056 2.1%, 0.22 4.4%, 0.65 8.8%, 0.99 13.2%, 1.11 16.9%,
+    1.08 21.3%, 0.985 29.2%, 0.996 38.4%, 1
+  );
+  --apple-exit: cubic-bezier(0.32, 0, 0.67, 0);
   --v9-surface: #ffffff;
   --v9-surface-2: #f5f5f8;
   --v9-glass-strong: rgba(255, 255, 255, 0.95);
@@ -3818,8 +3832,10 @@ html[data-t3-zen="on"] [data-chat-header] {
 html[data-t3-zen="on"]:not([data-chat-width="wide"]):not([data-chat-width="full"]) [data-chat-canvas] {
   --chat-content-max-width: clamp(720px, 50rem, 800px);
 }
-html[data-t3-zen="on"] [data-chat-canvas]:not([data-preview-overlaps-chat]) :is(.chat-composer-lane, .messages-timeline-scroll) {
-  padding-inline-end: 0 !important;
+/* Zero both lane inset variables so timeline, composer, banners, and Scroll-to-bottom stay pixel-centered symmetrically */
+html[data-t3-zen="on"] [data-chat-canvas]:not([data-preview-overlaps-chat]) {
+  --chat-lane-inset-start: 0px !important;
+  --chat-lane-inset-end: 0px !important;
 }
 html[data-t3-zen="on"] [data-chat-header] {
   padding-left: calc(var(--workspace-titlebar-content-left, 88px) + 4px) !important;
@@ -3867,8 +3883,8 @@ html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sideb
   box-shadow: none !important;
   overflow: visible !important;
   transition:
-    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
-    visibility 0ms linear 260ms !important;
+    transform 340ms var(--apple-spring-smooth),
+    visibility 0ms linear 340ms !important;
   will-change: auto;
 }
 html[data-t3-zen="on"][data-sidebar-drag-state] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"] {
@@ -3884,7 +3900,7 @@ html[data-t3-zen="on"][data-t3-zen-left="open"] [data-slot="sidebar"][data-side=
   visibility: visible !important;
   pointer-events: auto !important;
   transition:
-    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 360ms var(--apple-spring-smooth),
     visibility 0ms linear 0ms !important;
 }
 /* Host MUST stay backdrop-filter:none + isolation:auto so ::before SVG lens refracts live background without flicker */
@@ -3940,8 +3956,8 @@ html[data-t3-zen="on"] [data-thread-details-panel="inline"] {
   max-height: calc(100vh - 70px) !important;
   z-index: 60 !important;
   transition:
-    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
-    visibility 0ms linear 260ms !important;
+    transform 340ms var(--apple-spring-smooth),
+    visibility 0ms linear 340ms !important;
   will-change: auto;
 }
 html[data-t3-zen="on"]:not([data-t3-zen-right="open"]) [data-thread-details-panel="inline"] {
@@ -3954,7 +3970,7 @@ html[data-t3-zen="on"][data-t3-zen-right="open"] [data-thread-details-panel="inl
   visibility: visible !important;
   pointer-events: auto !important;
   transition:
-    transform 260ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 360ms var(--apple-spring-smooth),
     visibility 0ms linear 0ms !important;
 }
 html[data-t3-zen="on"] [data-thread-details-panel="inline"] [data-thread-details-card] {
@@ -4149,11 +4165,21 @@ html:not([data-t3-zen="on"]) .t3-zen-whisper-wrap .t3-zen-whisper-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   cursor: pointer;
   box-shadow:
     0 6px 18px -8px rgba(28, 25, 23, 0.14),
     inset 0 1px 0 #ffffff;
   transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background 160ms ease, color 160ms ease, box-shadow 160ms ease;
+}
+.t3-zen-whisper-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.t3-zen-mode-pill {
+  flex: none;
 }
 .t3-zen-whisper-btn:hover,
 .t3-zen-mode-pill:hover {
@@ -4218,60 +4244,99 @@ html:not([data-t3-zen="on"]) .t3-zen-whisper-wrap .t3-zen-whisper-btn {
   color: #047857;
 }
 
-/* 6. Apple-Grade GPU Compositor Page & Thread View Transitions (120Hz Cross-Dissolve + Silk Glide)
-      - Scoped ONLY to html:active-view-transition-type(t3-apple-route) so ZERO permanent stacking
-        context or Chromium backdrop root is created at rest.
+/* 6. Directional Apple GPU Compositor View Transitions (Forward / Back / Cross-Glide)
+      - Scoped ONLY to active view-transition types so ZERO resting stacking context or Backdrop Root is created.
       - Outer window chrome, traffic lights, sidebars, and whisper pill stay rock-solid motionless.
       - pointer-events: none on ::view-transition guarantees instant, interruptible rapid switching. */
-html:active-view-transition-type(t3-apple-route) [data-slot="sidebar-inset"] {
+html:active-view-transition-type(t3-apple-route) [data-slot="sidebar-inset"],
+html:active-view-transition-type(t3-apple-forward) [data-slot="sidebar-inset"],
+html:active-view-transition-type(t3-apple-back) [data-slot="sidebar-inset"] {
   view-transition-name: t3-stage;
 }
 html:active-view-transition-type(t3-apple-route)::view-transition,
 html:active-view-transition-type(t3-apple-route)::view-transition-group(*),
 html:active-view-transition-type(t3-apple-route)::view-transition-image-pair(*),
 html:active-view-transition-type(t3-apple-route)::view-transition-old(*),
-html:active-view-transition-type(t3-apple-route)::view-transition-new(*) {
+html:active-view-transition-type(t3-apple-route)::view-transition-new(*),
+html:active-view-transition-type(t3-apple-forward)::view-transition,
+html:active-view-transition-type(t3-apple-forward)::view-transition-group(*),
+html:active-view-transition-type(t3-apple-forward)::view-transition-image-pair(*),
+html:active-view-transition-type(t3-apple-forward)::view-transition-old(*),
+html:active-view-transition-type(t3-apple-forward)::view-transition-new(*),
+html:active-view-transition-type(t3-apple-back)::view-transition,
+html:active-view-transition-type(t3-apple-back)::view-transition-group(*),
+html:active-view-transition-type(t3-apple-back)::view-transition-image-pair(*),
+html:active-view-transition-type(t3-apple-back)::view-transition-old(*),
+html:active-view-transition-type(t3-apple-back)::view-transition-new(*) {
   pointer-events: none !important;
 }
 html:active-view-transition-type(t3-apple-route)::view-transition-old(root),
-html:active-view-transition-type(t3-apple-route)::view-transition-new(root) {
+html:active-view-transition-type(t3-apple-route)::view-transition-new(root),
+html:active-view-transition-type(t3-apple-forward)::view-transition-old(root),
+html:active-view-transition-type(t3-apple-forward)::view-transition-new(root),
+html:active-view-transition-type(t3-apple-back)::view-transition-old(root),
+html:active-view-transition-type(t3-apple-back)::view-transition-new(root) {
   animation: none !important;
 }
-html:active-view-transition-type(t3-apple-route)::view-transition-group(t3-stage) {
-  animation-duration: 260ms;
-  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+html:active-view-transition-type(t3-apple-route)::view-transition-group(t3-stage),
+html:active-view-transition-type(t3-apple-forward)::view-transition-group(t3-stage),
+html:active-view-transition-type(t3-apple-back)::view-transition-group(t3-stage) {
+  animation-duration: 300ms;
+  animation-timing-function: var(--apple-spring-smooth);
   overflow: clip;
 }
-html:active-view-transition-type(t3-apple-route)::view-transition-image-pair(t3-stage) {
+html:active-view-transition-type(t3-apple-route)::view-transition-image-pair(t3-stage),
+html:active-view-transition-type(t3-apple-forward)::view-transition-image-pair(t3-stage),
+html:active-view-transition-type(t3-apple-back)::view-transition-image-pair(t3-stage) {
   isolation: isolate;
 }
 @keyframes t3-apple-page-out {
-  from {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  to {
-    opacity: 0;
-    transform: translate3d(0, -6px, 0) scale(0.994);
-  }
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.994); }
 }
 @keyframes t3-apple-page-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.996);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-  }
+  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.996); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes t3-apple-fwd-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(-14px, 0, 0) scale(0.992); }
+}
+@keyframes t3-apple-fwd-in {
+  from { opacity: 0; transform: translate3d(20px, 0, 0) scale(0.994); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+}
+@keyframes t3-apple-back-out {
+  from { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  to   { opacity: 0; transform: translate3d(18px, 0, 0) scale(0.994); }
+}
+@keyframes t3-apple-back-in {
+  from { opacity: 0; transform: translate3d(-16px, 0, 0) scale(0.992); }
+  to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
 }
 html:active-view-transition-type(t3-apple-route)::view-transition-old(t3-stage) {
   mix-blend-mode: normal;
-  animation: t3-apple-page-out 160ms cubic-bezier(0.32, 0, 0.67, 0) both;
+  animation: t3-apple-page-out 155ms var(--apple-exit) both;
 }
 html:active-view-transition-type(t3-apple-route)::view-transition-new(t3-stage) {
   mix-blend-mode: normal;
-  animation: t3-apple-page-in 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: t3-apple-page-in 300ms var(--apple-spring-smooth) both;
+}
+html:active-view-transition-type(t3-apple-forward)::view-transition-old(t3-stage) {
+  mix-blend-mode: normal;
+  animation: t3-apple-fwd-out 165ms var(--apple-exit) both;
+}
+html:active-view-transition-type(t3-apple-forward)::view-transition-new(t3-stage) {
+  mix-blend-mode: normal;
+  animation: t3-apple-fwd-in 310ms var(--apple-spring-smooth) both;
+}
+html:active-view-transition-type(t3-apple-back)::view-transition-old(t3-stage) {
+  mix-blend-mode: normal;
+  animation: t3-apple-back-out 165ms var(--apple-exit) both;
+}
+html:active-view-transition-type(t3-apple-back)::view-transition-new(t3-stage) {
+  mix-blend-mode: normal;
+  animation: t3-apple-back-in 310ms var(--apple-spring-smooth) both;
 }
 
 /* Fallback 240ms GPU Route Reveal when View Transition Types are unavailable */
@@ -4286,13 +4351,293 @@ html:active-view-transition-type(t3-apple-route)::view-transition-new(t3-stage) 
   }
 }
 html[data-t3-zen="on"] [data-t3-thread-enter="true"] {
-  animation: t3-zen-thread-glide 240ms cubic-bezier(0.16, 1, 0.3, 1) both !important;
+  animation: t3-zen-thread-glide 260ms var(--apple-spring-smooth) both !important;
+}
+
+/* ==========================================================================================
+   7. FULL-APP APPLE INTERACTION SYSTEM (macOS 26 Tahoe / iOS 26 / SwiftUI Physics)
+      - 7A: Spotlight ⌘K Command Palette, Dialog, Alert Dialog, Sheet, Popovers, Menus, Toasts
+      - 7B: SwiftUI Control Tactile Micro-Interactions (Squishy Switch, Checkbox, Radio, Buttons)
+      - 7C: Floating Scroll-to-Bottom Frosted Pill & macOS Auto-Hiding Capsule Scrollbars
+   ========================================================================================== */
+
+/* 7A. Spotlight ⌘K Command Dialog, Modal Dialogs, Alert Dialogs, Sheets & Toasts */
+[data-slot="dialog-backdrop"],
+[data-slot="alert-dialog-backdrop"],
+[data-slot="command-dialog-backdrop"],
+[data-slot="sheet-backdrop"] {
+  backdrop-filter: blur(4px) saturate(135%);
+  -webkit-backdrop-filter: blur(4px) saturate(135%);
+  transition: opacity 220ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+[data-slot="dialog-backdrop"][data-starting-style],
+[data-slot="alert-dialog-backdrop"][data-starting-style],
+[data-slot="command-dialog-backdrop"][data-starting-style],
+[data-slot="sheet-backdrop"][data-starting-style] {
+  opacity: 0 !important;
+}
+[data-slot="dialog-backdrop"][data-ending-style],
+[data-slot="alert-dialog-backdrop"][data-ending-style],
+[data-slot="command-dialog-backdrop"][data-ending-style],
+[data-slot="sheet-backdrop"][data-ending-style] {
+  opacity: 0 !important;
+  transition-duration: 135ms !important;
+  transition-timing-function: var(--apple-exit) !important;
+}
+
+[data-slot="command-dialog-popup"] {
+  border-radius: 18px !important;
+  transition:
+    transform 300ms var(--apple-spring-smooth),
+    opacity 190ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+[data-slot="command-dialog-popup"][data-starting-style] {
+  opacity: 0 !important;
+  transform: translate3d(0, -10px, 0) scale(0.96) !important;
+}
+[data-slot="command-dialog-popup"][data-ending-style] {
+  opacity: 0 !important;
+  transform: translate3d(0, -6px, 0) scale(0.97) !important;
+  transition:
+    transform 130ms var(--apple-exit),
+    opacity 120ms var(--apple-exit) !important;
+}
+
+[data-slot="dialog-popup"],
+[data-slot="alert-dialog-popup"] {
+  border-radius: 18px !important;
+  transition:
+    transform 320ms var(--apple-spring-smooth),
+    opacity 190ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+[data-slot="dialog-popup"][data-starting-style],
+[data-slot="alert-dialog-popup"][data-starting-style] {
+  opacity: 0 !important;
+  transform: scale(0.945) translate3d(0, 6px, 0) !important;
+}
+[data-slot="dialog-popup"][data-ending-style],
+[data-slot="alert-dialog-popup"][data-ending-style] {
+  opacity: 0 !important;
+  transform: scale(0.965) !important;
+  transition:
+    transform 140ms var(--apple-exit),
+    opacity 130ms var(--apple-exit) !important;
+}
+
+[data-slot="sheet-popup"] {
+  transition:
+    transform 360ms var(--apple-spring-smooth),
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+[data-slot="sheet-popup"][data-ending-style] {
+  transition:
+    transform 170ms var(--apple-exit),
+    opacity 150ms var(--apple-exit) !important;
+}
+
+[data-slot="combobox-popup"],
+[data-slot="autocomplete-popup"],
+[data-slot="preview-card-popup"] {
+  transform-origin: var(--transform-origin, top center);
+  transition:
+    transform 240ms var(--apple-spring-snappy),
+    opacity 160ms ease !important;
+}
+[data-slot="combobox-popup"][data-starting-style],
+[data-slot="autocomplete-popup"][data-starting-style],
+[data-slot="preview-card-popup"][data-starting-style] {
+  opacity: 0 !important;
+  transform: scale(0.95) translate3d(0, -4px, 0) !important;
+}
+[data-slot="combobox-popup"][data-ending-style],
+[data-slot="autocomplete-popup"][data-ending-style],
+[data-slot="preview-card-popup"][data-ending-style] {
+  opacity: 0 !important;
+  transform: scale(0.965) !important;
+  transition:
+    transform 120ms var(--apple-exit),
+    opacity 110ms var(--apple-exit) !important;
+}
+
+[data-slot="toast-popup"] {
+  border-radius: 16px !important;
+  transition:
+    transform 340ms var(--apple-spring-snappy),
+    opacity 200ms ease !important;
+}
+[data-slot="toast-popup"][data-starting-style] {
+  opacity: 0 !important;
+  transform: translate3d(0, 14px, 0) scale(0.95) !important;
+}
+[data-slot="toast-popup"][data-ending-style] {
+  opacity: 0 !important;
+  transform: translate3d(0, 8px, 0) scale(0.96) !important;
+  transition:
+    transform 140ms var(--apple-exit),
+    opacity 130ms var(--apple-exit) !important;
+}
+
+/* 7B. SwiftUI Control Micro-Interactions: Apple Squishy Switch, Checkbox, Radio, Buttons & Rows */
+[data-slot="switch"] {
+  transition:
+    background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 220ms ease,
+    box-shadow 220ms ease !important;
+}
+[data-slot="switch"] [data-slot="switch-thumb"] {
+  transition:
+    transform 320ms var(--apple-spring-bouncy),
+    width 180ms var(--apple-spring-snappy),
+    box-shadow 180ms ease !important;
+}
+[data-slot="switch"]:active:not(:disabled) [data-slot="switch-thumb"] {
+  scale: 1.18 0.94;
+  transition:
+    scale 110ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 320ms var(--apple-spring-bouncy) !important;
+}
+[data-slot="switch"][data-unchecked] [data-slot="switch-thumb"],
+[data-slot="switch"][aria-checked="false"] [data-slot="switch-thumb"] {
+  transform-origin: left center;
+}
+[data-slot="switch"][data-checked] [data-slot="switch-thumb"],
+[data-slot="switch"][aria-checked="true"] [data-slot="switch-thumb"] {
+  transform-origin: right center;
+}
+
+@keyframes t3-apple-check-pop {
+  0%   { opacity: 0; transform: scale(0.52); }
+  100% { opacity: 1; transform: scale(1); }
+}
+[data-slot="checkbox"],
+[data-slot="radio"] {
+  transition:
+    transform 240ms var(--apple-spring-snappy),
+    background-color 180ms ease,
+    border-color 180ms ease !important;
+}
+[data-slot="checkbox"]:active:not(:disabled),
+[data-slot="radio"]:active:not(:disabled) {
+  transform: scale(0.89) !important;
+  transition-duration: 75ms !important;
+}
+[data-slot="checkbox-indicator"],
+[data-slot="radio-indicator"] {
+  animation: t3-apple-check-pop 280ms var(--apple-spring-bouncy) both;
+}
+
+/* Global tactile button & toggle spring rebound (respects disabled & drag states) */
+[data-slot="button"],
+[data-slot="toggle"],
+[data-slot="inline-button"] {
+  transition:
+    transform 240ms var(--apple-spring-snappy),
+    background-color 150ms ease,
+    color 150ms ease,
+    border-color 150ms ease,
+    box-shadow 180ms ease;
+}
+[data-slot="button"]:active:not(:disabled):not([aria-disabled="true"]),
+[data-slot="toggle"]:active:not(:disabled):not([aria-disabled="true"]),
+[data-slot="inline-button"]:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: scale(0.965);
+  transition-duration: 75ms;
+}
+
+/* Crisp Apple list item & settings row highlight + light tap feel */
+[data-slot="menu-item"],
+[data-slot="select-item"],
+[data-slot="command-item"],
+[data-slot="combobox-item"],
+[data-slot="autocomplete-item"] {
+  border-radius: 8px;
+  transition:
+    background-color 130ms ease,
+    color 130ms ease,
+    transform 200ms var(--apple-spring-snappy);
+}
+[data-slot="menu-item"]:active:not([data-disabled]),
+[data-slot="select-item"]:active:not([data-disabled]),
+[data-slot="command-item"]:active:not([data-disabled]),
+[data-slot="combobox-item"]:active:not([data-disabled]),
+[data-slot="autocomplete-item"]:active:not([data-disabled]) {
+  transform: scale(0.988);
+  transition-duration: 75ms;
+}
+
+/* 7C. Floating Scroll-to-Bottom Frosted Liquid Glass Pill & macOS Auto-Hiding Scrollbars */
+@keyframes t3-apple-float-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+.chat-scroll-to-bottom button {
+  border-radius: 999px !important;
+  backdrop-filter: blur(20px) saturate(185%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(185%) !important;
+  background: rgba(255, 255, 255, 0.78) !important;
+  border: 1px solid rgba(255, 255, 255, 0.92) !important;
+  box-shadow:
+    0 10px 26px -8px rgba(15, 23, 42, 0.16),
+    0 0 0 0.5px rgba(15, 23, 42, 0.07),
+    inset 0 1px 0 #ffffff !important;
+  animation: t3-apple-float-in 280ms var(--apple-spring-snappy) both;
+  transition:
+    transform 240ms var(--apple-spring-snappy),
+    background-color 160ms ease,
+    box-shadow 180ms ease !important;
+}
+.chat-scroll-to-bottom button:hover {
+  background: rgba(255, 255, 255, 0.94) !important;
+  transform: translateY(-1px) !important;
+}
+.chat-scroll-to-bottom button:active {
+  transform: scale(0.94) !important;
+  transition-duration: 80ms !important;
+}
+.dark .chat-scroll-to-bottom button,
+[data-theme="dark"] .chat-scroll-to-bottom button {
+  background: rgba(24, 26, 34, 0.78) !important;
+  border-color: rgba(255, 255, 255, 0.13) !important;
+  box-shadow:
+    0 12px 30px -8px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
+}
+.dark .chat-scroll-to-bottom button:hover,
+[data-theme="dark"] .chat-scroll-to-bottom button:hover {
+  background: rgba(34, 37, 48, 0.92) !important;
+}
+
+/* macOS Native Auto-Hiding Thin Capsule Scrollbars */
+[data-slot="scroll-area-scrollbar"] {
+  transition: opacity 220ms ease !important;
+}
+[data-slot="scroll-area-thumb"] {
+  border-radius: 999px !important;
+  transition: background-color 160ms ease, transform 180ms var(--apple-spring-snappy) !important;
+}
+[data-slot="scroll-area-scrollbar"]:hover [data-slot="scroll-area-thumb"] {
+  transform: scaleX(1.2);
 }
 
 @media (prefers-reduced-motion: reduce) {
   html:active-view-transition-type(t3-apple-route)::view-transition-group(t3-stage),
   html:active-view-transition-type(t3-apple-route)::view-transition-old(t3-stage),
-  html:active-view-transition-type(t3-apple-route)::view-transition-new(t3-stage) {
+  html:active-view-transition-type(t3-apple-route)::view-transition-new(t3-stage),
+  html:active-view-transition-type(t3-apple-forward)::view-transition-group(t3-stage),
+  html:active-view-transition-type(t3-apple-forward)::view-transition-old(t3-stage),
+  html:active-view-transition-type(t3-apple-forward)::view-transition-new(t3-stage),
+  html:active-view-transition-type(t3-apple-back)::view-transition-group(t3-stage),
+  html:active-view-transition-type(t3-apple-back)::view-transition-old(t3-stage),
+  html:active-view-transition-type(t3-apple-back)::view-transition-new(t3-stage),
+  [data-slot="checkbox-indicator"],
+  [data-slot="radio-indicator"],
+  .chat-scroll-to-bottom button {
     animation: none !important;
   }
   html[data-t3-zen="on"] [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"],
@@ -4300,7 +4645,34 @@ html[data-t3-zen="on"] [data-t3-thread-enter="true"] {
   .t3-zen-scrim,
   .t3-zen-whisper-btn,
   .t3-zen-mode-pill,
-  .t3-zen-edge-handle::before {
+  .t3-zen-edge-handle::before,
+  [data-slot="dialog-backdrop"],
+  [data-slot="alert-dialog-backdrop"],
+  [data-slot="command-dialog-backdrop"],
+  [data-slot="sheet-backdrop"],
+  [data-slot="command-dialog-popup"],
+  [data-slot="dialog-popup"],
+  [data-slot="alert-dialog-popup"],
+  [data-slot="sheet-popup"],
+  [data-slot="combobox-popup"],
+  [data-slot="autocomplete-popup"],
+  [data-slot="preview-card-popup"],
+  [data-slot="toast-popup"],
+  [data-slot="switch"],
+  [data-slot="switch"] [data-slot="switch-thumb"],
+  [data-slot="checkbox"],
+  [data-slot="radio"],
+  [data-slot="button"],
+  [data-slot="toggle"],
+  [data-slot="inline-button"],
+  [data-slot="menu-item"],
+  [data-slot="select-item"],
+  [data-slot="command-item"],
+  [data-slot="combobox-item"],
+  [data-slot="autocomplete-item"],
+  .chat-scroll-to-bottom button,
+  [data-slot="scroll-area-scrollbar"],
+  [data-slot="scroll-area-thumb"] {
     transition: none !important;
   }
   html[data-t3-zen="on"] [data-t3-thread-enter="true"] {

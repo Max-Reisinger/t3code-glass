@@ -3312,7 +3312,15 @@ ${__STARDUST_V9_CSS}
 
     let zenOn = readZenPref();
     let leftOpen = false;
+    let leftPinned = false;
     let rightOpen = false;
+    let edgeOpenTimer = 0;
+    let edgeCloseTimer = 0;
+    const clearEdgeTimers = () => {
+      if (edgeOpenTimer) { win.clearTimeout(edgeOpenTimer); edgeOpenTimer = 0; }
+      if (edgeCloseTimer) { win.clearTimeout(edgeCloseTimer); edgeCloseTimer = 0; }
+    };
+    disposers.push(clearEdgeTimers);
 
     const mk = (tag, cls) => {
       const el = doc.createElement(tag);
@@ -3387,8 +3395,10 @@ ${__STARDUST_V9_CSS}
       modePill.textContent = zenOn ? (zh ? "禅意" : "Zen") : (zh ? "三栏" : "Classic");
     };
 
-    const setLeft = (next) => {
+    const setLeft = (next, pinned) => {
+      clearEdgeTimers();
       leftOpen = Boolean(next);
+      leftPinned = leftOpen ? (pinned !== false) : false;
       if (leftOpen) rightOpen = false;
       syncAttrs();
     };
@@ -3420,15 +3430,58 @@ ${__STARDUST_V9_CSS}
       syncWhisper();
     };
 
+    let observedChatCol = null;
+    const chatColRo = typeof win.ResizeObserver === "function"
+      ? new win.ResizeObserver(() => syncWhisperPosition())
+      : null;
+    if (chatColRo) {
+      disposers.push(() => {
+        try { chatColRo.disconnect(); } catch {}
+        observedChatCol = null;
+      });
+    }
+
     const syncWhisperPosition = () => {
-      const ctrl = doc.querySelector("[data-workspace-titlebar-controls]");
-      if (!ctrl || !ctrl.getBoundingClientRect) {
-        whisperWrap.style.right = "18px";
+      const chatCol = doc.querySelector("[data-chat-column]");
+      if (chatColRo && observedChatCol !== chatCol) {
+        try { chatColRo.disconnect(); } catch {}
+        observedChatCol = chatCol || null;
+        if (chatCol) {
+          try { chatColRo.observe(chatCol); } catch {}
+        }
+      }
+      // Hide whisper bar cleanly when the right preview/file panel is maximized over chat
+      if (chatCol && chatCol.getAttribute && chatCol.getAttribute("data-chat-column-maximized-away") === "true") {
+        whisperWrap.style.display = "none";
         return;
       }
-      const r = ctrl.getBoundingClientRect();
-      if (r.width > 0 && win.innerWidth > 0) {
-        const offset = Math.max(18, Math.ceil(win.innerWidth - r.left + 10));
+      const chatRect = chatCol && chatCol.getBoundingClientRect ? chatCol.getBoundingClientRect() : null;
+      if (chatCol && chatRect && chatRect.width > 0 && chatRect.width < 180) {
+        whisperWrap.style.display = "none";
+        return;
+      }
+      whisperWrap.style.display = "";
+
+      const ctrl = doc.querySelector("[data-workspace-titlebar-controls]");
+      const ctrlRect = ctrl && ctrl.getBoundingClientRect ? ctrl.getBoundingClientRect() : null;
+      const winW = win.innerWidth || 0;
+
+      if (chatRect && chatRect.width > 0 && winW > 0) {
+        // When the Right Panel (tabs/preview/files) is open side-by-side, chatRect.right sits to the left of ctrlRect.left.
+        // Anchor strictly inside the chat column so we NEVER overlap the Right Panel's tab strip.
+        const rightPanelSplit = Boolean(ctrlRect && ctrlRect.width > 0 && chatRect.right < ctrlRect.left - 8);
+        const anchorRight = rightPanelSplit
+          ? chatRect.right - 12
+          : (ctrlRect && ctrlRect.width > 0 ? Math.min(chatRect.right - 12, ctrlRect.left - 10) : chatRect.right - 12);
+        const offset = Math.max(12, Math.ceil(winW - anchorRight));
+        whisperWrap.style.right = offset + "px";
+        whisperWrap.style.maxWidth = Math.max(120, Math.floor(chatRect.width - 140)) + "px";
+        return;
+      }
+
+      whisperWrap.style.maxWidth = "";
+      if (ctrlRect && ctrlRect.width > 0 && winW > 0) {
+        const offset = Math.max(18, Math.ceil(winW - ctrlRect.left + 10));
         whisperWrap.style.right = offset + "px";
       } else {
         whisperWrap.style.right = "18px";
@@ -3436,8 +3489,8 @@ ${__STARDUST_V9_CSS}
     };
 
     const syncWhisper = () => {
-      if (!zenOn) return;
       syncWhisperPosition();
+      if (!zenOn) return;
       const hasChatSurface = Boolean(
         doc.querySelector('[data-thread-details-panel="inline"]') ||
         doc.querySelector("[data-chat-column]")
@@ -3511,11 +3564,60 @@ ${__STARDUST_V9_CSS}
         setLeft(!leftOpen);
         return;
       }
+      // Re-sync whisper position after clicking titlebar controls (e.g. toggling / maximizing Right Panel)
+      if (ev.target.closest("[data-workspace-titlebar-controls]")) {
+        win.setTimeout(syncWhisperPosition, 60);
+        win.setTimeout(syncWhisperPosition, 220);
+      }
       // Auto-tuck Left Glass Drawer immediately in sync with the Apple View Transition when selecting a thread
       if (leftOpen && ev.target.closest('[data-slot="sidebar"][data-side="left"] [data-thread-item]')) {
         setLeft(false);
+        return;
+      }
+      // Clicking inside an auto-peeked sidebar (e.g. search or folder toggle) pins it until dismissed
+      if (leftOpen && !leftPinned && ev.target.closest('[data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"]')) {
+        leftPinned = true;
+        clearEdgeTimers();
       }
     }, true);
+
+    // macOS Auto-Hide Dock style left-edge hover auto-peek (8px hot-zone, 180ms dwell, silent during drag/scroll)
+    on(doc, "pointermove", (ev) => {
+      if (!zenOn || rightOpen || !ev) return;
+      if (ev.buttons !== 0 || (docEl.dataset && docEl.dataset.t3Scrolling === "1")) {
+        clearEdgeTimers();
+        return;
+      }
+      const x = typeof ev.clientX === "number" ? ev.clientX : 9999;
+      const y = typeof ev.clientY === "number" ? ev.clientY : 0;
+      if (!leftOpen) {
+        if (x <= 8 && y >= 48) {
+          if (!edgeOpenTimer) {
+            edgeOpenTimer = win.setTimeout(() => {
+              edgeOpenTimer = 0;
+              if (zenOn && !leftOpen && !rightOpen) setLeft(true, false);
+            }, 180);
+          }
+        } else if (x > 14 && edgeOpenTimer) {
+          win.clearTimeout(edgeOpenTimer);
+          edgeOpenTimer = 0;
+        }
+      } else if (!leftPinned) {
+        const focusedInSb = Boolean(
+          doc.activeElement &&
+          doc.activeElement.closest &&
+          doc.activeElement.closest('[data-slot="sidebar"][data-side="left"]')
+        );
+        if (x <= 324 || focusedInSb) {
+          if (edgeCloseTimer) { win.clearTimeout(edgeCloseTimer); edgeCloseTimer = 0; }
+        } else if (!edgeCloseTimer) {
+          edgeCloseTimer = win.setTimeout(() => {
+            edgeCloseTimer = 0;
+            if (zenOn && leftOpen && !leftPinned) setLeft(false);
+          }, 260);
+        }
+      }
+    }, { passive: true });
 
     on(doc, "keydown", (ev) => {
       if (!zenOn) return;
@@ -5193,11 +5295,16 @@ export function patchSettingsNotificationBundle(src) {
 // Project Focus Sidebar UI (v0.1.16+): single-row view switcher + 4-tier monochrome Glass hierarchy
 export function patchRouterViewTransitionBundle(src) {
   if (typeof src !== "string") return src;
-  if (src.includes("t3-apple-route")) return src;
+  if (src.includes("t3-apple-forward")) return src;
+  const vtSnippet =
+    ',defaultViewTransition:{types:function(e){try{if(!e||!e.pathChanged)return!1;if(typeof document=="undefined"||document.hidden)return!1;if(typeof window!="undefined"&&window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches)return!1;var sub=/^\\/(?:usage|settings|issues|pull-requests|workflows)(?:\\/|$)/;var f=String(e.fromLocation&&e.fromLocation.pathname||""),t=String(e.toLocation&&e.toLocation.pathname||"");var fs=sub.test(f),ts=sub.test(t);if(!fs&&ts)return["t3-apple-forward"];if(fs&&!ts)return["t3-apple-back"];return["t3-apple-route"]}catch{return!1}}}';
+  // Upgrade existing v1 t3-apple-route injection in-place if present
+  const upgradeRe = /,defaultViewTransition:\{types:function\(e\)\{[\s\S]*?return\["t3-apple-route"\]\}catch\{return!1\}\}\}/;
+  if (upgradeRe.test(src)) {
+    return src.replace(upgradeRe, vtSnippet);
+  }
   const re = /(routeTree:[A-Za-z0-9_$]+,history:[A-Za-z0-9_$]+\([^)]*\),context:\{\},defaultPreload:[`"']intent[`"'])(\})/;
   if (!re.test(src)) return src;
-  const vtSnippet =
-    ',defaultViewTransition:{types:function(e){try{if(!e||!e.pathChanged)return!1;if(typeof document=="undefined"||document.hidden)return!1;if(typeof window!="undefined"&&window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches)return!1;return["t3-apple-route"]}catch{return!1}}}';
   return src.replace(re, (_, head, tail) => head + vtSnippet + tail);
 }
 

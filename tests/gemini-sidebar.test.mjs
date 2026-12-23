@@ -2485,6 +2485,7 @@ test("Scheme G Zen Fluid Ribbon CSS and runtime orchestrator hide redundant butt
   assert.ok(css.includes('html[data-t3-zen="on"]:not([data-t3-zen-left="open"]) [data-slot="sidebar"][data-side="left"] [data-slot="sidebar-container"]'), "Closed left Zen drawer must hide with visibility:hidden");
   assert.ok(css.includes('html[data-t3-zen="on"]:not([data-t3-zen-right="open"]) [data-thread-details-panel="inline"]'), "Closed right Zen drawer must hide with visibility:hidden");
   assert.ok(css.includes('html[data-t3-zen="on"] [data-thread-panel-toggle]'), "Zen must hide redundant native thread details button");
+  assert.ok(css.includes("--chat-lane-inset-end: 0px !important;"), "Zen must zero --chat-lane-inset-end on [data-chat-canvas] so Scroll-to-bottom and banners stay centered");
   assert.ok(!css.includes(".t3-zen-dock-launcher"), "Removed bottom-left floating buttons must stay absent");
   assert.ok(css.includes("@keyframes t3-zen-thread-glide"), "Zen 240ms GPU thread glide animation must exist");
   assert.ok(js.includes("initZenFluidRibbon();"), "bootQuotaUiRuntime must boot initZenFluidRibbon()");
@@ -2586,6 +2587,9 @@ test("Scheme G Zen Fluid Ribbon CSS and runtime orchestrator hide redundant butt
 
   const titleControls = new MiniEl("div");
   titleControls.getBoundingClientRect = () => ({ left: 1120, width: 100 });
+  const chatCol = new MiniEl("div");
+  let chatColRect = { left: 0, right: 1280, width: 1280 };
+  chatCol.getBoundingClientRect = () => chatColRect;
 
   const storage = new Map();
   const docListeners = new Map();
@@ -2606,6 +2610,7 @@ test("Scheme G Zen Fluid Ribbon CSS and runtime orchestrator hide redundant butt
       if (docListeners.has(type)) docListeners.set(type, docListeners.get(type).filter((x) => x !== fn));
     },
     querySelector: (sel) => {
+      if (sel === "[data-chat-column]") return chatCol;
       if (sel === '[data-thread-details-panel="inline"]') return inlinePanel;
       if (sel === "[data-thread-details-card]") return detailsCard;
       if (sel === "[data-workspace-titlebar-controls]") return titleControls;
@@ -2641,9 +2646,24 @@ test("Scheme G Zen Fluid Ribbon CSS and runtime orchestrator hide redundant butt
   win.__t3ZenController.syncWhisper();
   const whisperWrap = body.children.find((c) => c.className === "t3-zen-whisper-wrap");
   const whisperBtn = whisperWrap.children[0];
-  assert.equal(whisperWrap.style.right, "170px", "Whisper bar must position 10px left of native titlebar controls");
+  assert.equal(whisperWrap.style.right, "170px", "When Right Panel is closed, whisper bar sits 10px left of native titlebar controls");
   assert.equal(whisperBtn.textContent, "上下文 44% · 29 tok/s · Gemini 95%", "Whisper bar must display exact rolling values without odometer digit leak");
   assert.ok(!whisperBtn.textContent.includes("0123456789"), "Must never leak odometer drum digits");
+
+  // When Right Panel (file viewer/preview tabs) opens side-by-side, whisper anchors inside chat column (zero tab overlap!)
+  chatColRect = { left: 0, right: 720, width: 720 };
+  win.__t3ZenController.syncWhisper();
+  assert.equal(whisperWrap.style.display, "");
+  assert.equal(whisperWrap.style.right, "572px", "When Right Panel is open side-by-side, whisper must stay inside chat column (1280 - (720 - 12))");
+
+  // When Right Panel is maximized away over chat, whisper hides cleanly so it never covers the Right Panel tab strip
+  chatCol.setAttribute("data-chat-column-maximized-away", "true");
+  win.__t3ZenController.syncWhisper();
+  assert.equal(whisperWrap.style.display, "none", "When Right Panel is maximized, whisper bar must hide cleanly");
+  chatCol.removeAttribute("data-chat-column-maximized-away");
+  chatColRect = { left: 0, right: 1280, width: 1280 };
+  win.__t3ZenController.syncWhisper();
+  assert.equal(whisperWrap.style.display, "");
 
   // Right / Left mutual exclusion + Escape dismiss + Cmd+B toggle
   win.__t3ZenController.setRight(true);
@@ -2653,6 +2673,19 @@ test("Scheme G Zen Fluid Ribbon CSS and runtime orchestrator hide redundant butt
 
   for (const fn of docListeners.get("keydown") || []) fn({ key: "b", metaKey: true, shiftKey: false, altKey: false, preventDefault() {}, stopPropagation() {} });
   assert.equal(docEl.getAttribute("data-t3-zen-left"), "open", "Cmd+B must open left floating Glass drawer");
+  win.__t3ZenController.setLeft(false);
+
+  // macOS Auto-Hide Dock style left-edge hover auto-peek & auto-retract
+  const beforeTimers = timers.length;
+  for (const fn of docListeners.get("pointermove") || []) fn({ clientX: 4, clientY: 220, buttons: 0 });
+  assert.ok(timers.length > beforeTimers, "Left-edge hover within 8px must schedule 180ms auto-peek timer");
+  timers[timers.length - 1]();
+  assert.equal(docEl.getAttribute("data-t3-zen-left"), "open", "180ms left-edge dwell must auto-open floating left sidebar");
+  const retractBefore = timers.length;
+  for (const fn of docListeners.get("pointermove") || []) fn({ clientX: 420, clientY: 220, buttons: 0 });
+  assert.ok(timers.length > retractBefore, "Moving pointer out of unpinned sidebar must schedule 260ms auto-retract");
+  timers[timers.length - 1]();
+  assert.equal(docEl.getAttribute("data-t3-zen-left"), "closed", "260ms pointer leave must auto-retract unpinned sidebar");
 
   // Toggle Classic mode and verify persistence + clean dispose
   win.__t3ZenController.setZen(false);
@@ -2662,14 +2695,20 @@ test("Scheme G Zen Fluid Ribbon CSS and runtime orchestrator hide redundant butt
   assert.equal(docEl.getAttribute("data-t3-zen"), null);
 });
 
-test("patchRouterViewTransitionBundle enables Apple GPU View Transitions for all pathname route switches without idle backdrop roots", () => {
+test("patchRouterViewTransitionBundle enables directional Apple GPU View Transitions and full-app Apple spring physics CSS", () => {
   const sample = 'function Cye(e){return z6({routeTree:Sye,history:loe(e),context:{},defaultPreload:`intent`})}';
   const patched = patchRouterViewTransitionBundle(sample);
   assert.ok(patched.includes('defaultViewTransition:{types:function(e)'), "must inject defaultViewTransition into TanStack Router");
-  assert.ok(patched.includes('["t3-apple-route"]'), "must emit t3-apple-route view transition type");
+  assert.ok(patched.includes('["t3-apple-forward"]') && patched.includes('["t3-apple-back"]') && patched.includes('["t3-apple-route"]'), "must emit directional Apple view transition types");
   assert.equal(patchRouterViewTransitionBundle(patched), patched, "patchRouterViewTransitionBundle must be idempotent");
 
-  // Execute injected types(info) predicate to verify empty<->thread<->usage switching vs same-path suppression
+  // Must also upgrade an existing v1 bundle (t3-apple-route only) cleanly in-place
+  const v1Sample = 'function Cye(e){return z6({routeTree:Sye,history:loe(e),context:{},defaultPreload:`intent`,defaultViewTransition:{types:function(e){try{return["t3-apple-route"]}catch{return!1}}}})}';
+  const upgraded = patchRouterViewTransitionBundle(v1Sample);
+  assert.ok(upgraded.includes('["t3-apple-forward"]'), "must upgrade v1 view transition snippet to directional v2");
+  assert.equal(patchRouterViewTransitionBundle(upgraded), upgraded, "upgraded v2 snippet must be idempotent");
+
+  // Execute injected types(info) predicate to verify directional semantics & same-path suppression
   let capturedCfg = null;
   const ctx = {
     Sye: {},
@@ -2677,15 +2716,38 @@ test("patchRouterViewTransitionBundle enables Apple GPU View Transitions for all
     z6: (cfg) => { capturedCfg = cfg; return cfg; },
     document: { hidden: false },
     window: { matchMedia: () => ({ matches: false }) },
+    String,
   };
   vm.runInNewContext(`${patched}\nCye();`, ctx);
   assert.ok(capturedCfg && typeof capturedCfg.defaultViewTransition?.types === "function");
   assert.equal(capturedCfg.defaultViewTransition.types({ pathChanged: false }), false, "same-path search/hash updates must NOT flash");
-  assert.deepEqual(Array.from(capturedCfg.defaultViewTransition.types({ pathChanged: true })), ["t3-apple-route"], "cross-route switches (empty<->thread<->usage) must use Apple view transition");
+  assert.deepEqual(
+    Array.from(capturedCfg.defaultViewTransition.types({ pathChanged: true, fromLocation: { pathname: "/" }, toLocation: { pathname: "/env/t1" } })),
+    ["t3-apple-route"],
+    "empty <-> thread switches must use t3-apple-route"
+  );
+  assert.deepEqual(
+    Array.from(capturedCfg.defaultViewTransition.types({ pathChanged: true, fromLocation: { pathname: "/env/t1" }, toLocation: { pathname: "/settings/general" } })),
+    ["t3-apple-forward"],
+    "entering settings/usage/issues/PRs must use t3-apple-forward"
+  );
+  assert.deepEqual(
+    Array.from(capturedCfg.defaultViewTransition.types({ pathChanged: true, fromLocation: { pathname: "/usage" }, toLocation: { pathname: "/env/t1" } })),
+    ["t3-apple-back"],
+    "returning from usage/settings to chat must use t3-apple-back"
+  );
   ctx.document.hidden = true;
-  assert.equal(capturedCfg.defaultViewTransition.types({ pathChanged: true }), false, "hidden document must skip view transition");
+  assert.equal(capturedCfg.defaultViewTransition.types({ pathChanged: true, fromLocation: { pathname: "/" }, toLocation: { pathname: "/usage" } }), false, "hidden document must skip view transition");
 
+  // Full-app Apple spring physics & component motion CSS invariants
   const css = buildInjectedAssets("zh").cssText;
-  assert.ok(css.includes('html:active-view-transition-type(t3-apple-route) [data-slot="sidebar-inset"]'), "view-transition-name must only activate during transition type (zero resting backdrop root)");
+  assert.ok(css.includes("--apple-spring-smooth: linear("), "must define SwiftUI-calibrated linear() smooth spring token");
+  assert.ok(css.includes("--apple-spring-snappy: linear("), "must define SwiftUI-calibrated linear() snappy spring token");
+  assert.ok(css.includes("--apple-spring-bouncy: linear("), "must define SwiftUI-calibrated linear() bouncy spring token");
+  assert.ok(css.includes('html:active-view-transition-type(t3-apple-forward) [data-slot="sidebar-inset"]'), "forward view-transition-name must only activate during transition");
+  assert.ok(css.includes('html:active-view-transition-type(t3-apple-back) [data-slot="sidebar-inset"]'), "back view-transition-name must only activate during transition");
+  assert.ok(css.includes('[data-slot="command-dialog-popup"]'), "Spotlight command palette must have Apple spring transition");
+  assert.ok(css.includes('[data-slot="switch"]:active:not(:disabled) [data-slot="switch-thumb"]'), "Apple Switch must include squishy horizontal thumb stretch on press");
+  assert.ok(css.includes(".chat-scroll-to-bottom button"), "Scroll-to-bottom floating pill must have frosted spring motion");
   assert.ok(css.includes("pointer-events: none !important;"), "view transition overlay must stay click-through for rapid interruptible switching");
 });
